@@ -6,10 +6,10 @@
 
 **Name:** LinkNest
 **Purpose:** Offline-first Android bookmark manager with health checks, backup/restore, search, categories, widgets, share-intent support.
-**Architecture:** Clean Architecture + MVVM + MVI (dashboard) + Repository Pattern
+**Architecture:** Clean Architecture + MVVM + Repository Pattern
 **UI:** Jetpack Compose + Navigation Compose
 **DI:** Hilt
-**Persistence:** Room + DataStore + AppSearch
+**Persistence:** Room + DataStore
 **Background:** WorkManager
 **Networking:** Guarded OkHttp transport (metadata, icons and health) + Jsoup HTML parsing
 **Image Loading:** Coil
@@ -18,10 +18,7 @@
 
 ```
 :app
-├── :core:common
 ├── :core:model
-├── :core:database
-├── :core:datastore
 ├── :core:network
 ├── :core:designsystem
 ├── :core:data
@@ -50,9 +47,9 @@ UI → ViewModel → UseCase → Repository → DAO → Room DB
 
 ## 5. BUILD CONFIGURATION
 
-- minSdk: 26 | targetSdk: 36 | compileSdk: 36 | JDK: 17
-- Gradle: 8.13 (wrapper) | Kotlin: 2.2.10 | KSP: 2.2.10-2.0.2
-- AGP: 8.13.0
+- minSdk: 26 | targetSdk: 37 | compileSdk: 37.1 | Gradle daemon: JetBrains JDK 21, bytecode 17
+- Gradle: 9.9.2 (wrapper) | Kotlin: 2.4.21 | KSP: 2.3.14
+- AGP: 9.4.0
 
 ## 6. CRITICAL PATHS
 
@@ -64,13 +61,10 @@ UI → ViewModel → UseCase → Repository → DAO → Room DB
 ## 7. KNOWN ISSUES
 
 - [x] URL validation now lenient (accepts any URL format) - PATCH 2.5 done
-- [ ] Backup needs SAF file picker instead of internal storage
 - [x] Dashboard uses Material Surface instead of decorative GlassPanel - PATCH 2.3 partial
 - [ ] No @Stable/@Immutable on some data classes
-- [x] LazyColumn already has keys for items
-- [ ] Missing indices on some Room columns
 
-## 8. PERFORMANCE BASELINE
+## 8. PERFORMANCE TARGETS (not measured results)
 
 - App start: < 1.5s cold
 - Scroll: 90th percentile < 16ms (target)
@@ -83,4 +77,5 @@ UI → ViewModel → UseCase → Repository → DAO → Room DB
 - R8 rules: Enabled for release
 - Outbound fetch (metadata/icons/health): UrlSecurityPolicy.requirePublicWebTarget blocks
   private/loopback/link-local targets before any request; redirects validated per hop
-- URL storage: lenient (any URL can be saved); fetch/open paths enforce http/https + SSRF guard
+- URL storage: any scheme except file, javascript, data and content. Opening needs a host and http/https or one of DEVICE_SCHEMES; only
+  LinkNest's own requests pass the SSRF guard, so private hosts can be opened but are never fetched

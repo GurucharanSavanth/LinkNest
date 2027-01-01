@@ -48,9 +48,9 @@ test-harness attempts are in the validation report.
 | Empty/populated/loading/error dashboard; list/grid; collapse | Historical default/200%/wide main flow and named/selected actions | Error/loading variants, focus restoration, keyboard-only actions |
 | Website/category action, edit, reorder, delete sheets | Category create/edit recreation tests pass at default/200%/wide; one actual saved-task category edit restoration passes | Every sheet, independent actions, dialog-root scan, stale ID feedback |
 | Add/edit and duplicate decisions | Historical editor entry/back, create-category scan | Duplicate move/merge/cancel, IME, full TalkBack actions and focus |
-| Search suggestions, chips, saved-filter dialog | Historical query/filter scan; small name draft now saveable. Distinct smart collection/quick flag names and semantic click/selection pass. Touch checked on optimized API 36 with IME dismissed. | Suggestions, saved filter deletion/revision, keyboard-visible and keyboard-only completion |
+| Search chips, saved-filter dialog | Historical query/filter scan; small name draft saveable. Quick filters toggle on and off by semantic click. | Saved filter deletion/revision, keyboard-visible and keyboard-only completion |
 | Settings, backup preview/recovery, provider errors | Historical main settings scan | New recovery action, dialog traversal, cancellation/partial outcome announcements |
-| Health and integrity | Historical default/200%/wide automated main flow | Error and long report states, non-color status, focus order |
+| Library health | Historical default/200%/wide automated main flow | Error and long report states, non-color status, focus order |
 | Share, widgets, shortcuts | Four minimum-size attached widget hosts inspected; native bounds pass at 100%/200% and 480/220 dpi. Optimized warm Recent shortcut selects the collection. | OEM launcher themes and accessibility traversal, cold/warm entry focus, complete share flow |
 
 Across all rows: broader RTL and text expansion, TalkBack spoken output, Switch

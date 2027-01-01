@@ -1,6 +1,8 @@
 # Audit evidence index
 
-Use [remaining work](remaining-work-status.md) for current status and [final validation](validation-2026-11-18.md) for executed tests and artifacts. [Bounded regression coverage](remaining-regression-scope.md) lists inspected paths and limits. [UI state and accessibility coverage](../../feature/STATE_COVERAGE.md) defines restoration expectations.
+All reports here describe the code up to 21 November 2026. V23 removed AppSearch, the Integrity Center, and the recovery journal they mention; see [decisions](../architecture/decisions.md).
+
+Use [remaining work](remaining-work-status.md) for the status at that date and [final validation](validation-2026-11-18.md) for executed tests and artifacts. [Bounded regression coverage](remaining-regression-scope.md) lists inspected paths and limits. [UI state and accessibility coverage](../../feature/STATE_COVERAGE.md) defines restoration expectations.
 
 ## Historical evidence
 

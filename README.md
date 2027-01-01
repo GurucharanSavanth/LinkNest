@@ -1,20 +1,21 @@
 # LinkNest
 
-Current quality evidence and remaining limitations: [audit index](docs/audit/README.md), [remaining work](docs/audit/remaining-work-status.md), and [backup format/recovery policy](docs/backup-format.md).
+Current behaviour: [current state](docs/architecture/current-state.md), [decisions](docs/architecture/decisions.md), [backup format and recovery](docs/backup-format.md). Quality reports up to V22: [audit index](docs/audit/README.md).
 
 LinkNest is an Android app for collecting, organizing, searching, and maintaining a personal library of websites.
 
-It is built as a modular offline-first project with Jetpack Compose, Room, DataStore, Hilt, WorkManager, and AppSearch. The app focuses on fast local organization, metadata-aware capture, health monitoring, and lightweight maintenance workflows for saved links.
+It is built as a modular offline-first project with Jetpack Compose, Room, DataStore, Hilt, and WorkManager. The app focuses on fast local organization, metadata-aware capture, health monitoring, and lightweight maintenance workflows for saved links.
 
 ## What It Does
 
 - Save websites into categories with icon support, notes, labels, pinning, and priority/follow-up state.
-- Organize links with drag-and-drop style reordering, category moves, archive/delete flows, and smart dashboard sections.
-- Search locally across titles, domains, categories, tags, notes, flags, and saved searches.
-- Reopen filtered slices of the library with Smart Collections, recent queries, and saved searches.
+- Organize links with reordering, category moves, pinning, and archive/delete flows.
+- Keep links to routers, NAS, cameras and servers too: `http`, FTP, SFTP, SMB, NFS, WebDAV, SSH, Telnet, VNC, RDP, RTSP and more open in an app that supports them.
+- Search locally across titles, addresses, categories, tags, notes, and labels. Results update as you type.
+- Narrow results with quick filters (pinned, recent, duplicates, needs attention), recent queries, and saved searches.
 - Run link health checks and review broken, redirected, timed-out, blocked, or login-required entries.
 - Export and import checksummed gzip/base64 JSON backups. Backups are not encrypted.
-- Track integrity metrics such as duplicate entries, unsorted links, cache size, and database size.
+- See library health in one place: broken links, links that need attention, duplicates, and unsorted links, each one tap away.
 - Publish shortcuts and refresh app widgets for quick access.
 - Accept shared content into the app through a dedicated share-entry flow.
 - Launch directly to the dashboard while background health monitoring runs separately when enabled.
@@ -23,10 +24,9 @@ It is built as a modular offline-first project with Jetpack Compose, Room, DataS
 
 - Dashboard
 - Add / Edit Website
-- Search & Collections
+- Search
 - Settings
-- Integrity Center
-- Health Report
+- Library health
 
 ## Tech Stack
 
@@ -37,7 +37,6 @@ It is built as a modular offline-first project with Jetpack Compose, Room, DataS
 - Room
 - DataStore
 - WorkManager
-- AndroidX AppSearch
 - Coil
 - Jsoup
 
@@ -68,15 +67,15 @@ It is built as a modular offline-first project with Jetpack Compose, Room, DataS
 - `core/data`
   Offline-first repositories, storage helpers, backup logic, and use cases.
 - `core/action`
-  Higher-level actions, pipelines, and workers.
+  The save-a-link and health-check pipelines, and the health worker.
 - `feature/dashboard`
   Library overview, category organization, and quick actions.
 - `feature/addedit`
   Website capture and editing flow.
 - `feature/search`
-  Offline search, filters, smart collections, and saved searches.
+  Offline search, filters, and saved searches.
 - `feature/settings`
-  Preferences, backup/restore, integrity, and health tooling.
+  Preferences, backup, restore with undo, and library health.
 
 ## Build
 
@@ -86,11 +85,18 @@ From the project root:
 .\gradlew.bat :app:assembleDebug
 ```
 
-To produce a release build:
+GitHub Actions runs the debug build, JVM tests, and debug lint on pull requests and pushes to `main`. It does not run device tests or sign releases.
 
-```powershell
-.\gradlew.bat :app:assembleRelease
-```
+## Release
+
+1. Raise `versionCode` and `versionName` in `app/build.gradle.kts`. V1 to V22 all shipped as `versionCode` 1.
+2. Run `.\gradlew.bat test lintDebug :app:assembleRelease`, and `.\gradlew.bat connectedDebugAndroidTest` on a disposable emulator. It uninstalls the app, and some tests skip themselves unless the library is empty.
+3. Sign `app/build/outputs/apk/release/app-release-unsigned.apk` with the release key, which is never stored in this repository: `apksigner sign --ks <keystore> --out LinkNest.apk app-release-unsigned.apk`.
+4. Check the certificate with `apksigner verify --print-certs LinkNest.apk`. It must be the one that signed the previous release, or nobody can update.
+5. Install it over the previous release with `adb install -r` and open the library.
+6. Keep `app/build/outputs/mapping/release/mapping.txt` of exactly this build. The next build overwrites it, and crash reports cannot be read without it.
+
+Rollback: publish a fixed build with a higher `versionCode`. An older APK cannot be installed over a newer one and cannot open its database. To go back on one device, export a backup, uninstall, install the old version, and import the backup.
 
 ## Local Setup
 

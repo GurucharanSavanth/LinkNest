@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-LinkNest is a modular Android app for saving, organizing, searching, backing up, and maintaining a personal website library. Current code uses Kotlin, Jetpack Compose, Material 3, Navigation Compose, Room, DataStore, Hilt, WorkManager, AndroidX AppSearch, Coil, and Jsoup. Architecture is offline-first: feature modules call action pipelines and data use cases, repositories coordinate Room/DataStore/AppSearch/network helpers, and `app` owns navigation, startup scheduling, widgets, shortcuts, and share entry.
+LinkNest is a modular Android app for saving, organizing, searching, backing up, and maintaining a personal website library. Current code uses Kotlin, Jetpack Compose, Material 3, Navigation Compose, Room, DataStore, Hilt, WorkManager, Coil, and Jsoup. Architecture is offline-first: feature modules call repositories, use cases and two pipelines, repositories coordinate Room/DataStore/network helpers, and `app` owns navigation, startup scheduling, widgets, shortcuts, and share entry.
 
 ## Repo Layout
 
@@ -13,7 +13,7 @@ LinkNest is a modular Android app for saving, organizing, searching, backing up,
 - `core/datastore`: DataStore preferences.
 - `core/network`: URL normalization, security policy, metadata fetch, health probes.
 - `core/data`: repositories, use cases, storage, backup/import logic.
-- `core/action`: action and pipeline orchestration plus workers.
+- `core/action`: the save-a-link and health-check pipelines plus the health worker.
 - `core/designsystem`: Compose theme and shared components.
 - `feature/*`: dashboard, add/edit, settings, and search screens.
 

@@ -19,11 +19,7 @@ Deferred shortcuts and known gaps left after the audit/fix pass. Each: what, why
 
 ## UX / cosmetic
 
-- **AddEdit deleted-id message does not render.** The "That website no longer exists."
-  message is set with saveCompleted=true; onDone() pops the screen before the snackbar
-  shows, so the close is effectively silent. The core bug (blank Add form that would create
-  a duplicate) IS fixed. Trigger: if users report confusion, surface the message on the
-  destination (dashboard) via a nav result instead. Owner: addedit.
+- **AddEdit deleted-id message does not render.** Fixed 2027-01-01: the message is a toast, so it outlives the screen.
 
 ## Dead / redundant code left in place (low value, ripple risk)
 

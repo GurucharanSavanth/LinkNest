@@ -8,14 +8,14 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import com.linknest.core.data.model.BackupAsset
+import com.linknest.core.data.model.BackupSnapshot
 import com.linknest.core.data.repository.BackupRestoreException
 import com.linknest.core.data.repository.OfflineFirstBackupRepository
-import com.linknest.core.data.repository.SearchIndexRepository
 import com.linknest.core.database.LinkNestDatabase
+import com.linknest.core.database.entity.IconCacheEntity
 import com.linknest.core.datastore.LinkNestPreferencesDataSource
 import java.io.File
 import java.io.IOException
-import java.lang.reflect.Proxy
 import java.net.URI
 import java.util.Base64
 import java.util.UUID
@@ -87,34 +87,147 @@ class BackupBoundaryTest {
         }
     }
 
-    @Test fun preferenceAndIndexFailuresReportCommittedReplacement() = runBlocking {
+    @Test fun preferenceFailureReportsCommittedReplacement() = runBlocking {
         fixture { f ->
             f.preferenceFailure = IOException("injected preferences failure")
-            f.indexFailure = IOException("injected index failure")
             val before = f.repository.exportSnapshot()
             val incoming = before.copy(websites = before.websites.map { it.copy(title = "Imported") })
             val summary = f.repository.importSnapshot(incoming)
             assertEquals("Imported", f.repository.exportSnapshot().websites.single().title)
             assertTrue(summary.warnings.any { it.contains("Library replaced, but preferences") })
-            assertTrue(summary.warnings.any { it.contains("Library replaced, but search") })
             f.reopen()
             assertEquals("Imported", f.repository.exportSnapshot().websites.single().title)
         }
     }
 
-    @Test fun postCommitCancellationPropagatesAtPreferencesAndIndexBoundaries() = runBlocking {
-        for (stage in listOf("preferences", "index")) fixture { f ->
+    @Test fun postCommitCancellationPropagatesAtPreferencesBoundary() = runBlocking {
+        fixture { f ->
             val before = f.repository.exportSnapshot()
-            val recovery = f.fileManager.stageRecovery(BackupSerializer().serialize(before))
-            if (stage == "preferences") f.preferenceFailure = CancellationException("injected")
-            else f.indexFailure = CancellationException("injected")
+            f.preferenceFailure = CancellationException("injected")
             try {
-                f.repository.importSnapshot(before.copy(websites = before.websites.map { it.copy(title = "Committed $stage") }), recovery.name)
+                f.repository.importSnapshot(before.titled("Committed"))
                 fail("Cancellation must propagate")
             } catch (_: CancellationException) { }
             f.reopen()
-            assertEquals("Committed $stage", f.repository.exportSnapshot().websites.single().title)
-            assertEquals(com.linknest.core.data.model.RecoveryOutcome.COMMIT_RECORDED, f.repository.reconcileRecovery().single().outcome)
+            assertEquals("Committed", f.title())
+            assertEquals(before, f.recoveryCopy().copy(exportedAt = before.exportedAt))
+        }
+    }
+
+    @Test fun restoresInARowNeverBlockEachOtherAndTheLastOneCanBeUndone() = runBlocking {
+        fixture { f ->
+            val before = f.repository.exportSnapshot()
+            for (title in listOf("One", "Two", "Three")) {
+                val replaced = f.repository.exportSnapshot()
+                f.repository.importSnapshot(before.titled(title))
+                assertEquals(title, f.title())
+                assertEquals(replaced, f.recoveryCopy().copy(exportedAt = replaced.exportedAt))
+            }
+            assertEquals(2, f.recoveryFiles().size)
+            f.repository.importSnapshot(f.recoveryCopy())
+            f.reopen()
+            assertEquals("Two", f.title())
+            assertEquals("An undo can itself be undone", "Three", f.recoveryCopy().websites.single().title)
+            assertEquals(2, f.recoveryFiles().size)
+        }
+    }
+
+    @Test fun rowTooLargeToReadBackRollsTheRestoreBack() = runBlocking {
+        fixture { f ->
+            val before = f.repository.exportSnapshot()
+            val oversized = before.copy(websites = before.websites.map { it.copy(note = "x".repeat(3_000_000)) })
+            try {
+                f.repository.importSnapshot(oversized)
+                fail("A library that cannot be read again must not be committed")
+            } catch (expected: BackupRestoreException) {
+                assertEquals(before, f.repository.exportSnapshot().copy(exportedAt = before.exportedAt))
+            }
+        }
+    }
+
+    @Test fun failedRestoreChangesNeitherTheLibraryNorTheKeptCopies() = runBlocking {
+        fixture { f ->
+            val original = f.repository.exportSnapshot()
+            f.repository.importSnapshot(original.titled("One"))
+            f.repository.importSnapshot(original.titled("Two"))
+            val files = f.recoveryFiles()
+            val copy = f.recoveryCopy()
+            f.failOnTitle("Fail")
+            suspend fun failedRestore() {
+                try {
+                    f.repository.importSnapshot(original.titled("Fail"))
+                    fail("Expected Room rollback")
+                } catch (failure: BackupRestoreException) {
+                    assertTrue(requireNotNull(failure.message).contains("Original data was preserved"))
+                }
+                assertEquals("Two", f.title())
+                assertEquals(files, f.recoveryFiles())
+                assertEquals(copy, f.recoveryCopy())
+            }
+            failedRestore()
+            f.reopen()
+            failedRestore()
+            // Back at the library of the newest copy, which is then reused and must survive the failure as well.
+            f.repository.importSnapshot(copy)
+            val undone = f.recoveryCopy()
+            withContext(Dispatchers.IO) { f.database.openHelper.writableDatabase.execSQL("UPDATE website_entries SET title='Two'") }
+            val reused = f.recoveryFiles()
+            try {
+                f.repository.importSnapshot(original.titled("Fail"))
+                fail("Expected Room rollback")
+            } catch (_: BackupRestoreException) { }
+            assertEquals(reused, f.recoveryFiles())
+            assertEquals(undone, f.recoveryCopy())
+        }
+    }
+
+    @Test fun libraryIsNotReplacedWithoutACopy() = runBlocking {
+        fixture { f ->
+            val before = f.repository.exportSnapshot()
+            val blocked = File(f.owned, "backup-staging").apply { writeText("owned recovery blocker") }
+            try {
+                f.repository.importSnapshot(before.titled("Imported"))
+                fail("A restore without a recovery copy must fail")
+            } catch (failure: BackupRestoreException) {
+                assertTrue(requireNotNull(failure.message).contains("Original data was preserved"))
+            }
+            f.reopen()
+            val after = f.repository.exportSnapshot()
+            assertEquals(before.copy(exportedAt = after.exportedAt), after)
+            assertEquals("owned recovery blocker", blocked.readText())
+        }
+    }
+
+    @Test fun cancellationInsideTheTransactionNeitherStopsTheRestoreNorLosesTheCopy() = runBlocking {
+        fixture { f ->
+            val before = f.repository.exportSnapshot()
+            val restore = launch(Dispatchers.IO, start = CoroutineStart.LAZY) { f.repository.importSnapshot(before.titled("Imported")) }
+            f.whileStagingRecovery = { restore.cancel() }
+            restore.join()
+            assertTrue(restore.isCancelled)
+            assertNull("The copy must have been staged", f.whileStagingRecovery)
+            f.reopen()
+            assertEquals("Imported", f.title())
+            assertEquals(before, f.recoveryCopy().copy(exportedAt = before.exportedAt))
+        }
+    }
+
+    @Test fun writesDuringARestoreWaitUntilTheLibraryIsReplaced() = runBlocking {
+        fixture { f ->
+            val before = f.repository.exportSnapshot()
+            val writer = Thread { f.database.openHelper.writableDatabase.execSQL("UPDATE website_entries SET title='Late'") }
+            var waited = false
+            f.whileStagingRecovery = {
+                writer.start()
+                writer.join(300)
+                waited = writer.isAlive
+            }
+            f.repository.importSnapshot(before.titled("Imported"))
+            withContext(Dispatchers.IO) { writer.join(10_000) }
+            assertTrue("A write may not slip in between the copy and the replacement", waited)
+            assertFalse(writer.isAlive)
+            assertEquals("Late", f.title())
+            assertEquals(before, f.recoveryCopy().copy(exportedAt = before.exportedAt))
         }
     }
 
@@ -183,6 +296,34 @@ class BackupBoundaryTest {
         }
     }
 
+    @Test fun iconCleanupDeletesOnlyOldUnreferencedCacheFiles() = runBlocking {
+        fixture { f ->
+            val custom = f.addCustomImage()
+            val directory = requireNotNull(custom.parentFile)
+            fun icon(name: String) = File(directory, name).apply { writeText("owned $name fixture") }
+            val cached = icon("cached")
+            val orphan = icon("orphan")
+            val pending = icon("pending")
+            f.database.iconCacheDao().upsertIconCache(IconCacheEntity(websiteId = 1, sourceUrl = null,
+                localUri = cached.toURI().toString(), contentHash = null, mimeType = null, etag = null, fetchedAt = 1, updatedAt = 1))
+            val twoHoursAgo = System.currentTimeMillis() - 2 * 60 * 60 * 1000
+            fun age(vararg files: File) = files.forEach { check(it.setLastModified(twoHoursAgo)) }
+            age(custom, cached, orphan)
+            val before = f.repository.exportSnapshot()
+            assertFalse("Old unreferenced icon must be cleaned", orphan.exists())
+            assertTrue("Custom icon must survive", custom.exists())
+            assertTrue("Cached icon must survive", cached.exists())
+            assertTrue("Icon whose row is not saved yet must survive", pending.exists())
+            f.database.openHelper.writableDatabase.execSQL("CREATE TRIGGER fail_icon_restore BEFORE INSERT ON website_entries WHEN NEW.title='Fail' BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+            try {
+                f.repository.importSnapshot(before.copy(websites = before.websites.map { it.copy(title = "Fail") }))
+                fail("Expected Room rollback")
+            } catch (_: BackupRestoreException) { }
+            assertTrue("Rollback must keep the custom icon", custom.exists())
+            assertTrue("Rollback must keep the cached icon", cached.exists())
+        }
+    }
+
     @Test fun malformedImageAndForeignPathNeverReadOrReplaceLibrary() = runBlocking {
         fixture { f ->
             val before = f.repository.exportSnapshot()
@@ -200,6 +341,8 @@ class BackupBoundaryTest {
         }
     }
 
+    private fun BackupSnapshot.titled(title: String) = copy(websites = websites.map { it.copy(title = title) })
+
     private suspend fun fixture(block: suspend (Fixture) -> Unit) {
         val f = Fixture()
         try { withContext(Dispatchers.IO) { f.seed() }; block(f) }
@@ -209,30 +352,36 @@ class BackupBoundaryTest {
     private class Fixture {
         private val real = InstrumentationRegistry.getInstrumentation().targetContext
         val owned = File(real.cacheDir, "backup-boundary-${UUID.randomUUID()}").apply { check(mkdir()) }
-        private val context = object : ContextWrapper(real) { override fun getFilesDir(): File = owned }
+        /** Runs once, when a restore opens the recovery directory from inside its transaction. */
+        var whileStagingRecovery: (() -> Unit)? = null
+        private val context = object : ContextWrapper(real) {
+            override fun getFilesDir(): File {
+                whileStagingRecovery?.also { whileStagingRecovery = null }?.invoke()
+                return owned
+            }
+        }
         val fileManager = BackupFileManager(context, Dispatchers.IO)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val store = PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(owned, "prefs.preferences_pb") })
         var preferenceFailure: Exception? = null
-        var indexFailure: Exception? = null
         private val preferences = LinkNestPreferencesDataSource(object : DataStore<Preferences> by store {
             override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
                 preferenceFailure?.let { throw it }
                 return store.updateData(transform)
             }
         }, Dispatchers.IO)
-        private val index = Proxy.newProxyInstance(SearchIndexRepository::class.java.classLoader,
-            arrayOf(SearchIndexRepository::class.java)) { _, method, _ ->
-            check(method.name == "rebuildIndex")
-            indexFailure?.let { throw it }
-            Unit
-        } as SearchIndexRepository
         var database = openDatabase()
         private fun openDatabase() = Room.databaseBuilder(context, LinkNestDatabase::class.java, File(owned, "library.db").path).build()
         val repository get() = OfflineFirstBackupRepository(database, database.categoryDao(), database.websiteDao(), database.tagDao(),
             database.domainCategoryMappingDao(), database.iconCacheDao(), database.savedFilterDao(), database.integrityEventDao(),
-            database.recentQueryDao(), preferences, index, BackupMediaStore(context, Dispatchers.IO), fileManager)
+            database.recentQueryDao(), preferences, BackupMediaStore(context, Dispatchers.IO), fileManager)
         fun reopen() { database.close(); database = openDatabase() }
+        suspend fun title() = database.websiteDao().getAllWebsites().single().title
+        fun recoveryFiles() = File(owned, "backup-staging").list().orEmpty().filter { it != "recovery-index.json" }.toSet()
+        suspend fun recoveryCopy() = BackupSerializer().deserialize((fileManager.readRecoveryBackup() as ReadResult.Ok).payload)
+        suspend fun failOnTitle(title: String) = withContext(Dispatchers.IO) {
+            database.openHelper.writableDatabase.execSQL("CREATE TRIGGER fail_restore BEFORE INSERT ON website_entries WHEN NEW.title='$title' BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+        }
         fun seed() {
             database.openHelper.writableDatabase.apply {
                 execSQL("INSERT INTO categories VALUES (1, 'Inbox', '#000000', 'AUTO', NULL, 0, 0, 0, 1, 1)")

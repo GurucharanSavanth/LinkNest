@@ -1,130 +1,52 @@
 package com.linknest.core.action.pipeline
 
-import com.linknest.core.action.ActionIssue
-import com.linknest.core.action.ActionResult
-import com.linknest.core.action.action.CheckWebsiteHealthAction
+import android.content.Context
+import android.net.ConnectivityManager
 import com.linknest.core.action.model.HealthCheckPipelineOutput
-import com.linknest.core.action.model.HealthCheckProgress
-import com.linknest.core.data.model.WebsiteHealthUpdate
-import com.linknest.core.data.usecase.GetHealthCheckCandidatesUseCase
-import com.linknest.core.data.usecase.PersistHealthStatusesUseCase
-import com.linknest.core.model.HealthReportItem
+import com.linknest.core.data.repository.WebsiteRepository
+import com.linknest.core.data.usecase.CheckWebsiteHealthUseCase
 import com.linknest.core.model.HealthStatus
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 class HealthCheckPipeline @Inject constructor(
-    private val getHealthCheckCandidatesUseCase: GetHealthCheckCandidatesUseCase,
-    private val checkWebsiteHealthAction: CheckWebsiteHealthAction,
-    private val persistHealthStatusesUseCase: PersistHealthStatusesUseCase,
+    @param:ApplicationContext private val context: Context,
+    private val websiteRepository: WebsiteRepository,
+    private val checkWebsiteHealthUseCase: CheckWebsiteHealthUseCase,
 ) {
+    /** Checks links one at a time and saves each result at once, so stopping early loses nothing. */
     suspend operator fun invoke(
-        staleBefore: Long,
+        staleBefore: Long = System.currentTimeMillis() - STALE_AFTER_MILLIS,
         limit: Int = 20,
-        onProgress: (HealthCheckProgress) -> Unit = {},
-    ): ActionResult<HealthCheckPipelineOutput> {
-        val issues = mutableListOf<ActionIssue>()
-        val candidates = getHealthCheckCandidatesUseCase(
-            staleBefore = staleBefore,
-            limit = limit,
-        )
-        if (candidates.isEmpty()) {
-            return ActionResult.Success(
-                HealthCheckPipelineOutput(
-                    checkedCount = 0,
-                    okCount = 0,
-                    blockedCount = 0,
-                    redirectedCount = 0,
-                    deadCount = 0,
-                    timeoutCount = 0,
-                    items = emptyList(),
-                ),
-            )
-        }
-
-        val updates = mutableListOf<WebsiteHealthUpdate>()
-        val reportItems = mutableListOf<HealthReportItem>()
-
+        onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
+    ): HealthCheckPipelineOutput {
+        val candidates = websiteRepository.getHealthCheckCandidates(staleBefore = staleBefore, limit = limit)
+        var okCount = 0
+        var failedCount = 0
         candidates.forEachIndexed { index, candidate ->
-            currentCoroutineContext().ensureActive()
-            val reportItem = when (val result = checkWebsiteHealthAction(candidate)) {
-                is ActionResult.Success -> {
-                    updates += result.value
-                    HealthReportItem(
-                        websiteId = candidate.websiteId,
-                        title = candidate.title,
-                        normalizedUrl = candidate.normalizedUrl,
-                        status = result.value.status,
-                        detailMessage = result.value.detailMessage,
-                    )
-                }
-                is ActionResult.PartialSuccess -> {
-                    issues += result.issues
-                    updates += result.value
-                    HealthReportItem(
-                        websiteId = candidate.websiteId,
-                        title = candidate.title,
-                        normalizedUrl = candidate.normalizedUrl,
-                        status = result.value.status,
-                        detailMessage = result.value.detailMessage,
-                    )
-                }
-                is ActionResult.Failure -> {
-                    issues += result.issue
-                    updates += WebsiteHealthUpdate(
-                        websiteId = candidate.websiteId,
-                        status = HealthStatus.UNKNOWN,
-                        checkedAt = System.currentTimeMillis(),
-                        detailMessage = result.issue.message,
-                    )
-                    HealthReportItem(
-                        websiteId = candidate.websiteId,
-                        title = candidate.title,
-                        normalizedUrl = candidate.normalizedUrl,
-                        status = HealthStatus.UNKNOWN,
-                        detailMessage = result.issue.message,
-                    )
-                }
+            val update = checkWebsiteHealthUseCase(candidate)
+            // Without a network every link looks broken, so such a result must not be saved.
+            // ponytail: Wi-Fi without internet still counts as a network. NET_CAPABILITY_VALIDATED
+            // would catch it, but is false on working networks that block Google's probe.
+            check(update.status == HealthStatus.OK || hasNetwork()) {
+                "No internet connection. Try the health check again when you are online."
             }
-            reportItems += reportItem
-            if (updates.size >= HEALTH_PERSIST_BATCH_SIZE) {
-                persistHealthStatusesUseCase(updates.toList())
-                updates.clear()
-            }
-            onProgress(
-                HealthCheckProgress(
-                    totalCount = candidates.size,
-                    completedCount = index + 1,
-                    latestItem = reportItem,
-                ),
-            )
+            websiteRepository.updateHealthStatuses(listOf(update))
+            if (update.status == HealthStatus.OK) okCount++
+            if (update.status.isBroken) failedCount++
+            onProgress(index + 1, candidates.size)
         }
-
-        if (updates.isNotEmpty()) {
-            persistHealthStatusesUseCase(updates)
-        }
-
-        val output = HealthCheckPipelineOutput(
-            checkedCount = reportItems.size,
-            okCount = reportItems.count { it.status == HealthStatus.OK },
-            blockedCount = reportItems.count { it.status == HealthStatus.BLOCKED },
-            redirectedCount = reportItems.count { it.status == HealthStatus.REDIRECTED },
-            deadCount = reportItems.count { it.status == HealthStatus.DEAD },
-            timeoutCount = reportItems.count { it.status == HealthStatus.TIMEOUT },
-            loginRequiredCount = reportItems.count { it.status == HealthStatus.LOGIN_REQUIRED },
-            dnsFailedCount = reportItems.count { it.status == HealthStatus.DNS_FAILED },
-            sslIssueCount = reportItems.count { it.status == HealthStatus.SSL_ISSUE },
-            items = reportItems,
+        return HealthCheckPipelineOutput(
+            checkedCount = candidates.size,
+            okCount = okCount,
+            failedCount = failedCount,
         )
-        return if (issues.isEmpty()) {
-            ActionResult.Success(output)
-        } else {
-            ActionResult.PartialSuccess(output, issues)
-        }
     }
 
+    private fun hasNetwork(): Boolean =
+        context.getSystemService(ConnectivityManager::class.java).activeNetwork != null
+
     private companion object {
-        const val HEALTH_PERSIST_BATCH_SIZE = 12
+        const val STALE_AFTER_MILLIS = 12L * 60L * 60L * 1000L
     }
 }

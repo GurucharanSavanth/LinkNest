@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.linknest.app.testing.ProfilingEntryPoint
 import com.linknest.core.data.model.CategoryUpsertRequest
 import com.linknest.core.data.model.PersistWebsiteRequest
+import com.linknest.core.data.model.WebsiteHealthUpdate
 import com.linknest.core.designsystem.labelResource
 import com.linknest.core.model.HealthStatus
 import com.linknest.core.model.IconSource
@@ -40,35 +41,40 @@ class DashboardTileLayoutTest {
         try {
             val records = runBlocking {
                 val now = System.currentTimeMillis()
-                (1..3).map { index ->
+                val created = (1..3).map { index ->
                     val title = "Tile $index"
                     val id = entry.websites().addWebsite(PersistWebsiteRequest(
                         categoryId = category.id, title = title, normalizedUrl = "https://$domain/$index",
                         domain = domain, canonicalUrl = null, finalUrl = null, ogImageUrl = null, faviconUrl = null,
                         chosenIconSource = IconSource.GENERATED, customIconUri = null, emojiIcon = null,
-                        tileSizeDp = null, sortOrder = index, isPinned = false, healthStatus = HealthStatus.SSL_ISSUE,
+                        tileSizeDp = null, sortOrder = index, isPinned = false, healthStatus = HealthStatus.UNKNOWN,
                         reasonSaved = "Personal note", note = "Personal note", sourceLabel = "Fixture",
-                        createdAt = now, updatedAt = now, lastCheckedAt = now,
+                        createdAt = now, updatedAt = now, lastCheckedAt = null,
                     ))
                     id to title
                 }
+                // Only a probe result for a claimed candidate can set a health status.
+                entry.websites().getHealthCheckCandidates(staleBefore = now, limit = 500)
+                entry.websites().updateHealthStatuses(created.map { (id, _) -> WebsiteHealthUpdate(id, HealthStatus.DEAD, now) })
+                created
             }
             ActivityScenario.launch(MainActivity::class.java).use {
                 val list = context.getString(DashboardR.string.dashboard_list_mode)
                 val grid = context.getString(DashboardR.string.dashboard_grid_mode)
-                compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(list).fetchSemanticsNodes().isNotEmpty() }
-                val original = if (compose.onNodeWithContentDescription(grid).fetchSemanticsNode()
-                        .config[SemanticsProperties.Selected]) grid else list
+                // The header has one layout button, named after the mode it switches to: the active mode has no node.
+                fun offersSwitchTo(mode: String) =
+                    compose.onAllNodesWithContentDescription(mode).fetchSemanticsNodes().isNotEmpty()
+                compose.waitUntil(10_000) { offersSwitchTo(list) || offersSwitchTo(grid) }
+                val original = if (offersSwitchTo(list)) grid else list
                 val container = compose.onNode(hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
                 fun selectMode(mode: String) {
-                    container.performScrollToKey("dashboard-header")
-                    val toggle = compose.onNodeWithContentDescription(mode)
-                    toggle.performClick()
-                    compose.waitUntil(5_000) { toggle.fetchSemanticsNode().config[SemanticsProperties.Selected] }
+                    if (!offersSwitchTo(mode)) return
+                    compose.onNodeWithContentDescription(mode).performClick()
+                    compose.waitUntil(5_000) { !offersSwitchTo(mode) }
                 }
                 val source = context.getString(DashboardR.string.dashboard_source, "Fixture")
                 val summary = context.getString(DashboardR.string.dashboard_metadata_pair, "Personal note", source)
-                val health = context.getString(HealthStatus.SSL_ISSUE.labelResource)
+                val health = context.getString(HealthStatus.DEAD.labelResource)
                 try {
                     var listWidth = 0f
                     for (mode in listOf(list, grid)) {

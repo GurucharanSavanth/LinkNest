@@ -2,7 +2,6 @@ package com.linknest.core.data.backup
 
 import com.linknest.core.data.model.BackupAsset
 import com.linknest.core.data.model.BackupCategory
-import com.linknest.core.data.model.BackupIconCache
 import com.linknest.core.data.model.BackupIntegrityEvent
 import com.linknest.core.data.model.BackupPreferences
 import com.linknest.core.data.model.BackupRecentQuery
@@ -21,7 +20,6 @@ import com.linknest.core.model.WebsitePriority
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 import java.util.Base64
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
@@ -33,22 +31,20 @@ import org.json.JSONObject
 data class BackupPackage(
     val payload: String,
     val fileName: String,
-    val checksum: String,
 )
 
 @Singleton
 class BackupSerializer @Inject constructor() {
     fun serialize(snapshot: BackupSnapshot): BackupPackage {
-        val json = buildSnapshotJson(snapshot).toString(2)
+        val json = buildSnapshotJson(snapshot).toString()
         require(json.length <= MAX_CHARS) { "Backup payload is too large to export safely." }
         val compressed = gzip(json)
-        val checksum = compressed.sha256()
+        val checksum = "sha256:" + compressed.assetChecksum()
         val envelope = buildEnvelope(snapshot, compressed, checksum).toString(2)
         require(envelope.length <= MAX_CHARS) { "Encoded backup is too large to export safely." }
         return BackupPackage(
             payload = envelope,
             fileName = "linknest-backup-${snapshot.exportedAt}.json",
-            checksum = checksum,
         )
     }
 
@@ -87,10 +83,12 @@ class BackupSerializer @Inject constructor() {
         val compression = meta.optString("compression", "GZIP")
         require(compression == "GZIP") { "Unsupported backup compression: $compression" }
         val compressed = Base64.getDecoder().decode(root.getString("data"))
-        val actualChecksum = compressed.sha256()
+        val actualChecksum = "sha256:" + compressed.assetChecksum()
         val storedChecksum = meta.getString("checksum")
         require(storedChecksum == actualChecksum) { "Backup file is corrupted (checksum mismatch)." }
-        val json = gunzipBounded(compressed, MAX_CHARS)
+        // Reading stops at the limit: a small gzip bomb can expand to gigabytes, so the full text must never be built first.
+        val json = GZIPInputStream(ByteArrayInputStream(compressed)).bufferedReader(StandardCharsets.UTF_8)
+            .use { it.readBackupText(MAX_CHARS) }
         return JSONObject(json)
     }
 
@@ -187,19 +185,6 @@ class BackupSerializer @Inject constructor() {
                     createdAt = item.getLong("createdAt"),
                 )
             },
-            iconCache = root.optJSONArray("iconCache").mapObjectsOrEmpty { item ->
-                BackupIconCache(
-                    id = item.getLong("id"),
-                    websiteId = item.getLong("websiteId"),
-                    sourceUrl = item.optString("sourceUrl").takeIf(String::isNotBlank),
-                    localUri = item.optString("localUri").takeIf(String::isNotBlank),
-                    contentHash = item.optString("contentHash").takeIf(String::isNotBlank),
-                    mimeType = item.optString("mimeType").takeIf(String::isNotBlank),
-                    etag = item.optString("etag").takeIf(String::isNotBlank),
-                    fetchedAt = item.getLong("fetchedAt"),
-                    updatedAt = item.getLong("updatedAt"),
-                )
-            },
             recentQueries = root.optJSONArray("recentQueries").mapObjectsOrEmpty { item ->
                 BackupRecentQuery(
                     id = item.getLong("id"),
@@ -222,7 +207,6 @@ class BackupSerializer @Inject constructor() {
                     tileSizeDp = prefs.optInt("tileSizeDp", DEFAULT_TILE_SIZE_DP).takeIf { it > 0 } ?: DEFAULT_TILE_SIZE_DP,
                     tileDensityMode = prefs.optString("tileDensityMode").takeIf(String::isNotBlank) ?: DEFAULT_TILE_DENSITY_MODE,
                     backgroundHealthChecksEnabled = prefs.optBoolean("backgroundHealthChecksEnabled", true),
-                    encryptedBackupsEnabled = prefs.optBoolean("encryptedBackupsEnabled", false),
                 )
             },
         )
@@ -297,16 +281,6 @@ class BackupSerializer @Inject constructor() {
                 })
             }
         })
-        put("iconCache", JSONArray().apply {
-            snapshot.iconCache.forEach { i ->
-                put(JSONObject().apply {
-                    put("id", i.id); put("websiteId", i.websiteId); put("sourceUrl", i.sourceUrl)
-                    put("localUri", i.localUri); put("contentHash", i.contentHash)
-                    put("mimeType", i.mimeType); put("etag", i.etag)
-                    put("fetchedAt", i.fetchedAt); put("updatedAt", i.updatedAt)
-                })
-            }
-        })
         put("recentQueries", JSONArray().apply {
             snapshot.recentQueries.forEach { q ->
                 put(JSONObject().apply {
@@ -320,7 +294,6 @@ class BackupSerializer @Inject constructor() {
                 put("layoutMode", p.layoutMode); put("tileSizeDp", p.tileSizeDp)
                 put("tileDensityMode", p.tileDensityMode)
                 put("backgroundHealthChecksEnabled", p.backgroundHealthChecksEnabled)
-                put("encryptedBackupsEnabled", p.encryptedBackupsEnabled)
             })
         }
     }
@@ -329,30 +302,6 @@ class BackupSerializer @Inject constructor() {
         val out = ByteArrayOutputStream()
         GZIPOutputStream(out).bufferedWriter(StandardCharsets.UTF_8).use { it.write(text) }
         return out.toByteArray()
-    }
-
-    /**
-     * Streams the gzip payload, aborting as soon as the decompressed length would exceed
-     * [maxChars]. Guards against gzip bombs: a ~24 MiB compressed blob can expand to gigabytes,
-     * so we must not materialize the full string before checking its size.
-     */
-    private fun gunzipBounded(compressed: ByteArray, maxChars: Int): String {
-        GZIPInputStream(ByteArrayInputStream(compressed)).bufferedReader(StandardCharsets.UTF_8).use { reader ->
-            val builder = StringBuilder()
-            val buffer = CharArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                val read = reader.read(buffer)
-                if (read < 0) break
-                require(builder.length + read <= maxChars) { "Backup payload too large after decompression." }
-                builder.append(buffer, 0, read)
-            }
-            return builder.toString()
-        }
-    }
-
-    private fun ByteArray.sha256(): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(this)
-        return "sha256:" + digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     private inline fun <T> JSONArray.mapObjects(block: (JSONObject) -> T): List<T> =

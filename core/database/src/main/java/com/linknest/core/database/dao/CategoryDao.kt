@@ -8,6 +8,7 @@ import androidx.room.Transaction
 import com.linknest.core.database.entity.CategoryEntity
 import com.linknest.core.database.model.CategoryWithWebsitesEntity
 import com.linknest.core.model.IconType
+import com.linknest.core.model.WidgetLink
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -46,6 +47,28 @@ interface CategoryDao {
     @Query(
         """
         SELECT * FROM categories
+        WHERE is_archived = 0
+          AND EXISTS (SELECT 1 FROM website_entries WHERE website_entries.category_id = categories.id)
+        ORDER BY sort_order ASC, name COLLATE NOCASE ASC
+        LIMIT 1
+        """,
+    )
+    suspend fun getFirstCategoryWithLinks(): CategoryEntity?
+
+    @Query(
+        """
+        SELECT id AS websiteId, title, normalized_url AS normalizedUrl
+        FROM website_entries
+        WHERE category_id = :categoryId
+        ORDER BY sort_order ASC, title COLLATE NOCASE ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getCategoryLinks(categoryId: Long, limit: Int): List<WidgetLink>
+
+    @Query(
+        """
+        SELECT * FROM categories
         ORDER BY sort_order ASC, name COLLATE NOCASE ASC
         """,
     )
@@ -54,7 +77,8 @@ interface CategoryDao {
     @Query("SELECT * FROM categories WHERE id = :categoryId LIMIT 1")
     suspend fun getCategoryById(categoryId: Long): CategoryEntity?
 
-    @Query("SELECT * FROM categories WHERE LOWER(name) = LOWER(:name) LIMIT 1")
+    /** Case-sensitive, exactly like the unique index on the name. */
+    @Query("SELECT * FROM categories WHERE name = :name LIMIT 1")
     suspend fun getCategoryByName(name: String): CategoryEntity?
 
     @Insert(onConflict = OnConflictStrategy.ABORT)

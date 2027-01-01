@@ -18,9 +18,6 @@ class OfflineFirstRecentQueryRepository @Inject constructor(
             entities.map { entity -> entity.toModel() }
         }
 
-    override suspend fun getRecentQueries(limit: Int): List<RecentQuery> =
-        recentQueryDao.getRecentQueries(limit).map { entity -> entity.toModel() }
-
     override suspend fun saveQuery(query: String) {
         val sanitized = UrlSecurityPolicy.sanitizeSearchQuery(query)
         if (sanitized.isBlank()) return

@@ -18,6 +18,9 @@
     <string name="ui_follow_up_in_progress">In progress</string>
     <string name="ui_follow_up_waiting">Waiting</string>
     <string name="ui_follow_up_done">Done</string>
+    <string name="ui_category_name">Category name</string>
+    <string name="ui_category_color">Color</string>
+    <string name="ui_category_icon">Icon</string>
     <string name="ui_category_purple">Purple color</string>
     <string name="ui_category_cyan">Cyan color</string>
     <string name="ui_category_green">Green color</string>
@@ -30,4 +33,5 @@
     <string name="ui_category_art">Art icon</string>
     <string name="ui_category_briefcase">Briefcase icon</string>
     <string name="ui_category_globe">Globe icon</string>
+    <string name="ui_category_name_taken">A category with this name already exists.</string>
 </resources>

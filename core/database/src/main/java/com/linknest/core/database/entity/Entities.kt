@@ -16,8 +16,6 @@ import com.linknest.core.model.WebsitePriority
     tableName = "categories",
     indices = [
         Index(value = ["name"], unique = true),
-        Index(value = ["sort_order"]),
-        Index(value = ["is_archived"]),
     ],
 )
 data class CategoryEntity(
@@ -54,22 +52,9 @@ data class CategoryEntity(
         ),
     ],
     indices = [
-        Index(value = ["category_id"]),
         Index(value = ["category_id", "sort_order"]),
-        Index(value = ["normalized_url"]),
-        Index(value = ["final_url"]),
-        Index(value = ["domain"]),
-        Index(value = ["domain", "title"]),
-        Index(value = ["is_pinned"]),
-        Index(value = ["health_status"]),
-        Index(value = ["health_status", "last_checked_at"]),
-        Index(value = ["priority"]),
-        Index(value = ["follow_up_status"]),
-        Index(value = ["revisit_at"]),
         Index(value = ["last_opened_at"]),
         Index(value = ["created_at"]),
-        Index(value = ["updated_at"]),
-        Index(value = ["sort_order"]),
     ],
 )
 data class WebsiteEntryEntity(
@@ -125,6 +110,14 @@ data class WebsiteEntryEntity(
     val createdAt: Long,
     @ColumnInfo(name = "updated_at")
     val updatedAt: Long,
+    /**
+     * Set while a health probe of this row is in flight. A URL edit or a restore clears it, so a
+     * late result of the old link is refused.
+     * ponytail: one flag cannot separate two overlapping runs with a URL edit between them; store a
+     * token per claim if that ever matters.
+     */
+    @ColumnInfo(name = "health_check_claimed", defaultValue = "0")
+    val healthCheckClaimed: Boolean = false,
 )
 
 @Entity(
@@ -155,7 +148,6 @@ data class TagEntity(
         ),
     ],
     indices = [
-        Index(value = ["website_id"]),
         Index(value = ["tag_id"]),
     ],
 )
@@ -179,10 +171,7 @@ data class WebsiteTagCrossRefEntity(
         ),
     ],
     indices = [
-        Index(value = ["domain"]),
         Index(value = ["category_id"]),
-        Index(value = ["usage_count"]),
-        Index(value = ["last_used_at"]),
     ],
 )
 data class DomainCategoryMappingEntity(
@@ -199,8 +188,6 @@ data class DomainCategoryMappingEntity(
     tableName = "icon_cache",
     indices = [
         Index(value = ["website_id"], unique = true),
-        Index(value = ["source_url"]),
-        Index(value = ["content_hash"]),
     ],
 )
 data class IconCacheEntity(
@@ -242,7 +229,6 @@ data class SavedFilterEntity(
 @Entity(
     tableName = "integrity_events",
     indices = [
-        Index(value = ["type"]),
         Index(value = ["created_at"]),
     ],
 )
@@ -257,13 +243,7 @@ data class IntegrityEventEntity(
     val createdAt: Long,
 )
 
-@Entity(
-    tableName = "recent_queries",
-    indices = [
-        Index(value = ["query"]),
-        Index(value = ["last_used_at"]),
-    ],
-)
+@Entity(tableName = "recent_queries")
 data class RecentQueryEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,

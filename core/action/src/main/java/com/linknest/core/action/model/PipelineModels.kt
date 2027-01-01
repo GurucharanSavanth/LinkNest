@@ -1,24 +1,16 @@
 package com.linknest.core.action.model
 
-import com.linknest.core.data.model.BackupArtifact
-import com.linknest.core.data.model.ImportSummary
-import com.linknest.core.data.model.PersistedIconCache
-import com.linknest.core.data.model.WebsiteHealthUpdate
-import com.linknest.core.model.CategorySuggestion
 import com.linknest.core.model.DuplicateCheckResult
 import com.linknest.core.model.DuplicateDecision
 import com.linknest.core.model.FollowUpStatus
-import com.linknest.core.model.HealthReportItem
-import com.linknest.core.model.IconSource
-import com.linknest.core.model.IntegrityOverview
 import com.linknest.core.model.MetadataPreview
-import com.linknest.core.model.SearchResultGroup
-import com.linknest.core.model.SmartCaptureResult
+import com.linknest.core.model.WebsiteListItem
 import com.linknest.core.model.WebsitePriority
 
 data class AddWebsitePipelineInput(
     val existingWebsiteId: Long? = null,
     val rawUrl: String,
+    val title: String? = null,
     val selectedCategoryId: Long?,
     val customIconUri: String? = null,
     val emojiIcon: String? = null,
@@ -38,116 +30,33 @@ data class AddWebsitePipelineInput(
 
 data class AddWebsitePipelineOutput(
     val websiteId: Long?,
-    val categoryId: Long,
-    val normalizedUrl: String,
     val metadataPreview: MetadataPreview,
-    val categorySuggestion: CategorySuggestion?,
-    val smartCapture: SmartCaptureResult,
     val duplicateCheck: DuplicateCheckResult?,
-    val cachedIconUri: String?,
     val requiresDuplicateDecision: Boolean,
-    val wasPersisted: Boolean,
-)
-
-data class SearchPipelineInput(
-    val query: String,
-    val limit: Int = 40,
-    val groupByCategory: Boolean = true,
-)
-
-data class SearchPipelineOutput(
-    val query: String,
-    val groups: List<SearchResultGroup>,
-    val totalCount: Int,
-)
-
-data class ShareCapturePipelineInput(
-    val sharedText: String,
-)
-
-data class ShareCapturePipelineOutput(
-    val normalizedUrl: String,
+    val warnings: List<String>,
 )
 
 data class HealthCheckPipelineOutput(
     val checkedCount: Int,
     val okCount: Int,
-    val blockedCount: Int,
-    val redirectedCount: Int,
-    val deadCount: Int,
-    val timeoutCount: Int,
-    val loginRequiredCount: Int = 0,
-    val dnsFailedCount: Int = 0,
-    val sslIssueCount: Int = 0,
-    val items: List<HealthReportItem>,
-)
+    val failedCount: Int,
+) {
+    val cautionCount: Int
+        get() = checkedCount - okCount - failedCount
+}
 
-data class HealthCheckProgress(
-    val totalCount: Int,
-    val completedCount: Int,
-    val latestItem: HealthReportItem?,
-)
-
-data class BackupExportPipelineInput(
-    val encrypted: Boolean,
-)
-
-data class BackupExportPipelineOutput(
-    val artifact: BackupArtifact,
-)
-
-data class ImportRestorePipelineOutput(
-    val summary: ImportSummary,
-)
-
-data class IconResolutionInput(
-    val customIconUri: String?,
-    val emojiIcon: String?,
-    val ogImageUrl: String?,
-    val faviconUrl: String?,
-    val preferredSource: IconSource,
-    val fetchedAt: Long,
-)
-
-data class IconResolutionOutput(
-    val chosenIconSource: IconSource,
-    val sourceUrl: String?,
-    val persistedIconCache: PersistedIconCache?,
-)
-
-data class SuggestCategoryInput(
-    val domain: String,
-    val contextHint: String? = null,
-)
-
-data class SmartCaptureInput(
-    val normalizedUrl: com.linknest.core.network.model.NormalizedUrl,
-    val preview: MetadataPreview,
-    val suggestedCategory: CategorySuggestion?,
-)
-
-data class DuplicateCheckInput(
-    val normalizedUrl: String,
-    val finalUrl: String?,
-    val domain: String,
-    val title: String,
-    val excludeWebsiteId: Long? = null,
-)
-
-data class UpdateDomainMappingInput(
-    val domain: String,
-    val categoryId: Long,
-)
-
-data class ReorderWebsiteInput(
-    val categoryId: Long,
-    val orderedIds: List<Long>,
-)
-
-data class IntegrityOverviewInput(
-    val refresh: Boolean = false,
-)
-
-data class IntegrityOverviewOutput(
-    val overview: IntegrityOverview,
+/** A new capture that replaces or merges into [saved] keeps its personal values wherever the form was left empty. */
+internal fun AddWebsitePipelineInput.keepPersonalFieldsOf(saved: WebsiteListItem): AddWebsitePipelineInput = copy(
+    customIconUri = customIconUri ?: saved.customIconUri,
+    emojiIcon = emojiIcon ?: saved.emojiIcon,
+    tileSizeDp = tileSizeDp ?: saved.tileSizeDp,
+    isPinned = isPinned || saved.isPinned,
+    tagNames = saved.tagNames + tagNames,
+    note = note ?: saved.note,
+    reasonSaved = reasonSaved ?: saved.reasonSaved,
+    priority = priority.takeIf { it != WebsitePriority.NORMAL } ?: saved.priority,
+    followUpStatus = followUpStatus.takeIf { it != FollowUpStatus.NONE } ?: saved.followUpStatus,
+    revisitAt = revisitAt ?: saved.revisitAt,
+    sourceLabel = sourceLabel ?: saved.sourceLabel,
+    customLabel = customLabel ?: saved.customLabel,
 )

@@ -4,30 +4,27 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Label
-import androidx.compose.material.icons.rounded.BookmarkAdded
-import androidx.compose.material.icons.rounded.ClearAll
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FilterAlt
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
@@ -35,8 +32,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -53,11 +50,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -67,30 +59,35 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.linknest.core.data.usecase.queryTerms
 import com.linknest.core.designsystem.component.GlassPanel
 import com.linknest.core.designsystem.component.LinkNestGradientBackground
+import com.linknest.core.designsystem.healthStatusColor
 import com.linknest.core.designsystem.labelResource
 import com.linknest.core.model.FollowUpStatus
 import com.linknest.core.model.HealthStatus
 import com.linknest.core.model.RecentQuery
-import com.linknest.core.model.SearchResultGroup
-import com.linknest.core.model.SearchResultItem
 import com.linknest.core.model.SavedFilter
-import com.linknest.core.model.SearchSuggestion
-import com.linknest.core.model.SearchSuggestionType
-import com.linknest.core.model.SelectableCategory
-import com.linknest.core.model.TagModel
+import com.linknest.core.model.SavedFilterSpec
+import com.linknest.core.model.WebsiteListItem
 import com.linknest.core.model.WebsitePriority
 
 @Composable
 fun SearchRoute(
     onBack: () -> Unit,
     onOpenWebsite: (Long, String) -> Unit,
+    onEditWebsite: (Long) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
@@ -109,68 +106,55 @@ fun SearchRoute(
         snackbarHostState = snackbarHostState,
         modifier = modifier,
         onBack = onBack,
-        onQueryChanged = viewModel::onQueryChanged,
-        onSuggestionSelected = viewModel::onSuggestionSelected,
-        onRecentQuerySelected = viewModel::onRecentQuerySelected,
+        onSpec = viewModel::updateSpec,
+        onQuerySubmitted = viewModel::onQuerySubmitted,
         onClearRecentQueries = viewModel::onClearRecentQueries,
-        onToggleCategory = viewModel::onCategoryToggled,
-        onToggleTag = viewModel::onTagToggled,
-        onToggleHealthStatus = viewModel::onHealthStatusToggled,
-        onTogglePriority = viewModel::onPriorityToggled,
-        onToggleFollowUpStatus = viewModel::onFollowUpStatusToggled,
-        onPinnedOnlyChanged = viewModel::onPinnedOnlyChanged,
-        onRecentOnlyChanged = viewModel::onRecentOnlyChanged,
-        onDuplicatesOnlyChanged = viewModel::onDuplicatesOnlyChanged,
-        onNeedsAttentionChanged = viewModel::onNeedsAttentionChanged,
-        onApplySmartCollection = viewModel::onApplySmartCollection,
         onSaveCurrentFilter = viewModel::onSaveCurrentFilter,
         onSelectSavedFilter = viewModel::onSavedFilterSelected,
         onDeleteSavedFilter = viewModel::onDeleteSavedFilter,
-        onClearFilters = viewModel::onClearFilters,
         onOpenWebsite = { website ->
-            viewModel.onWebsiteOpened(website.websiteId)
-            onOpenWebsite(website.websiteId, website.normalizedUrl)
+            viewModel.onWebsiteOpened(website.id)
+            onOpenWebsite(website.id, website.normalizedUrl)
         },
+        onEditWebsite = onEditWebsite,
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SearchScreen(
     uiState: SearchUiState,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
     onBack: () -> Unit,
-    onQueryChanged: (String) -> Unit,
-    onSuggestionSelected: (SearchSuggestion) -> Unit,
-    onRecentQuerySelected: (RecentQuery) -> Unit,
+    onSpec: ((SavedFilterSpec) -> SavedFilterSpec) -> Unit,
+    onQuerySubmitted: () -> Unit,
     onClearRecentQueries: () -> Unit,
-    onToggleCategory: (Long) -> Unit,
-    onToggleTag: (String) -> Unit,
-    onToggleHealthStatus: (HealthStatus) -> Unit,
-    onTogglePriority: (WebsitePriority) -> Unit,
-    onToggleFollowUpStatus: (FollowUpStatus) -> Unit,
-    onPinnedOnlyChanged: (Boolean) -> Unit,
-    onRecentOnlyChanged: (Boolean) -> Unit,
-    onDuplicatesOnlyChanged: (Boolean) -> Unit,
-    onNeedsAttentionChanged: (Boolean) -> Unit,
-    onApplySmartCollection: (SearchSmartCollection) -> Unit,
     onSaveCurrentFilter: (String) -> Unit,
     onSelectSavedFilter: (Long) -> Unit,
     onDeleteSavedFilter: (Long) -> Unit,
-    onClearFilters: () -> Unit,
-    onOpenWebsite: (SearchResultItem) -> Unit,
+    onOpenWebsite: (WebsiteListItem) -> Unit,
+    onEditWebsite: (Long) -> Unit,
 ) {
+    val spec = uiState.spec
     val queryFocusRequester = remember { FocusRequester() }
     var filtersExpanded by rememberSaveable { mutableStateOf(false) }
     var showSaveDialog by rememberSaveable { mutableStateOf(false) }
+    // The keyboard opens once, and only for a blank search: never over shortcut results or after rotation.
+    var autoFocus by rememberSaveable { mutableStateOf(!uiState.hasCriteria && uiState.selectedFilterId == null) }
+    val categoryNames = remember(uiState.availableCategories) { uiState.availableCategories.associate { it.id to it.name } }
+    val terms = remember(spec.query) { queryTerms(spec.query) }
 
     LaunchedEffect(Unit) {
-        queryFocusRequester.requestFocus()
+        if (autoFocus) {
+            queryFocusRequester.requestFocus()
+            autoFocus = false
+        }
     }
 
     if (showSaveDialog) {
         SaveFilterDialog(
+            existingNames = uiState.savedFilters.mapTo(mutableSetOf()) { it.name },
             onDismiss = { showSaveDialog = false },
             onSave = { name ->
                 onSaveCurrentFilter(name)
@@ -190,7 +174,7 @@ private fun SearchScreen(
                         true
                     }
                     event.isCtrlPressed && event.key == Key.S -> {
-                        showSaveDialog = true
+                        if (uiState.hasCriteria) showSaveDialog = true
                         true
                     }
                     event.key == Key.Escape -> {
@@ -203,6 +187,7 @@ private fun SearchScreen(
     ) {
         BoxWithConstraints {
             val filtersAlwaysVisible = maxWidth >= 920.dp
+            val filtersVisible = filtersExpanded || filtersAlwaysVisible
             Scaffold(
                 modifier = Modifier.imePadding(),
                 containerColor = Color.Transparent,
@@ -216,7 +201,7 @@ private fun SearchScreen(
                             }
                         },
                         actions = {
-                            val filterState = stringResource(if (filtersExpanded || filtersAlwaysVisible) R.string.search_expanded else R.string.search_collapsed)
+                            val filterState = stringResource(if (filtersVisible) R.string.search_expanded else R.string.search_collapsed)
                             IconButton(
                                 enabled = !filtersAlwaysVisible,
                                 modifier = Modifier.semantics {
@@ -224,113 +209,85 @@ private fun SearchScreen(
                                 },
                                 onClick = { filtersExpanded = !filtersExpanded },
                             ) {
-                                Icon(Icons.Rounded.FilterAlt, contentDescription = stringResource(R.string.search_toggle_filters))
+                                Icon(
+                                    Icons.Rounded.FilterAlt,
+                                    contentDescription = stringResource(R.string.search_toggle_filters),
+                                    tint = if (uiState.hasActiveFilters) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                                )
                             }
                         },
                     )
                 },
             ) { innerPadding ->
-                Box(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
+                        .padding(innerPadding)
+                        .padding(horizontal = 16.dp),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    val showFilterBuilder = filtersExpanded || filtersAlwaysVisible
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp),
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        item {
-                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                GlassPanel {
-                                    OutlinedTextField(
-                                        value = uiState.query,
-                                        onValueChange = onQueryChanged,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(queryFocusRequester),
-                                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                                        label = { Text(stringResource(R.string.search_offline)) },
-                                        placeholder = { Text(stringResource(R.string.search_hint)) },
-                                        singleLine = true,
-                                    )
-                                }
-
-                                SearchSuggestionsPanel(
-                                    query = uiState.query,
-                                    recentQueries = uiState.recentQueries,
-                                    suggestions = uiState.suggestions,
-                                    onSuggestionSelected = onSuggestionSelected,
-                                    onRecentQuerySelected = onRecentQuerySelected,
-                                    onClearRecentQueries = onClearRecentQueries,
+                    item(key = "search-criteria") {
+                        Column {
+                            QueryField(
+                                query = spec.query,
+                                onQueryChanged = { query -> onSpec { it.copy(query = query) } },
+                                onQuerySubmitted = onQuerySubmitted,
+                                modifier = Modifier.focusRequester(queryFocusRequester),
+                            )
+                            QuickFlagRow(spec = spec, onSpec = onSpec)
+                            // A saved search without criteria still needs its delete action.
+                            if (uiState.hasCriteria || uiState.activeSavedFilterId != null) {
+                                CriteriaActions(
+                                    activeSavedFilterId = uiState.activeSavedFilterId,
+                                    onSave = { showSaveDialog = true },
+                                    onDeleteSavedFilter = onDeleteSavedFilter,
+                                    onClear = { onSpec { SavedFilterSpec() } },
                                 )
+                            }
+                            AnimatedVisibility(visible = filtersVisible) {
+                                SearchFilterPanel(uiState = uiState, onSpec = onSpec)
+                            }
+                        }
+                    }
 
-                                SmartCollectionRow(
-                                    activeCollection = uiState.activeSmartCollection,
-                                    onApplySmartCollection = onApplySmartCollection,
-                                )
-
+                    val results = uiState.results
+                    if (!uiState.hasCriteria) {
+                        if (uiState.savedFilters.isNotEmpty()) {
+                            item(key = "search-saved") {
                                 SavedFiltersPanel(
                                     savedFilters = uiState.savedFilters,
                                     activeSavedFilterId = uiState.activeSavedFilterId,
                                     onSelectSavedFilter = onSelectSavedFilter,
-                                    onDeleteSavedFilter = onDeleteSavedFilter,
-                                    onSaveCurrentFilter = { showSaveDialog = true },
                                 )
-
-                                AnimatedVisibility(visible = showFilterBuilder) {
-                                    SearchFilterPanel(
-                                        uiState = uiState,
-                                        onToggleCategory = onToggleCategory,
-                                        onToggleTag = onToggleTag,
-                                        onToggleHealthStatus = onToggleHealthStatus,
-                                        onTogglePriority = onTogglePriority,
-                                        onToggleFollowUpStatus = onToggleFollowUpStatus,
-                                        onPinnedOnlyChanged = onPinnedOnlyChanged,
-                                        onRecentOnlyChanged = onRecentOnlyChanged,
-                                        onDuplicatesOnlyChanged = onDuplicatesOnlyChanged,
-                                        onNeedsAttentionChanged = onNeedsAttentionChanged,
-                                        onClearFilters = onClearFilters,
-                                    )
-                                }
                             }
                         }
-
-                        if (uiState.isSearching) {
-                            item(key = "search-loading") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Center,
-                                ) {
-                                    CircularProgressIndicator()
-                                }
+                        if (uiState.recentQueries.isNotEmpty()) {
+                            item(key = "search-recent") {
+                                RecentQueriesPanel(
+                                    recentQueries = uiState.recentQueries,
+                                    onRecentQuerySelected = { recent -> onSpec { it.copy(query = recent.query) } },
+                                    onClearRecentQueries = onClearRecentQueries,
+                                )
                             }
                         }
-
-                        if (!uiState.isSearching && uiState.results.totalCount == 0) {
-                            item(key = "search-empty") {
-                                GlassPanel {
-                                    Text(
-                                        text = if (uiState.query.isBlank() && !uiState.hasActiveFilters) {
-                                            stringResource(R.string.search_empty_intro)
-                                        } else {
-                                            stringResource(R.string.search_no_results)
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
+                        item(key = "search-intro") { MessagePanel(stringResource(R.string.search_empty_intro)) }
+                    } else if (results != null && results.isEmpty()) {
+                        item(key = "search-empty") { MessagePanel(stringResource(R.string.search_no_results)) }
+                    } else if (results != null) {
+                        items(results, key = { it.id }) { item ->
+                            SearchResultRow(
+                                item = item,
+                                categoryName = categoryNames[item.categoryId],
+                                terms = terms,
+                                onOpen = { onOpenWebsite(item) },
+                                onEdit = { onEditWebsite(item.id) },
+                            )
                         }
-
-                        uiState.results.groups.forEach { group ->
-                            item(key = "group-${group.title}") { Text(group.title, style = MaterialTheme.typography.titleMedium) }
-                            items(group.results, key = { "result-${it.websiteId}" }) { result ->
-                                SearchGroup(group.copy(results = listOf(result)), onOpenWebsite)
-                            }
+                    } else {
+                        item(key = "search-loading") {
+                            val loadingLabel = stringResource(R.string.search_loading)
+                            CircularProgressIndicator(Modifier.semantics { contentDescription = loadingLabel })
                         }
                     }
                 }
@@ -339,45 +296,93 @@ private fun SearchScreen(
     }
 }
 
+@Composable
+private fun QueryField(
+    query: String,
+    onQueryChanged: (String) -> Unit,
+    onQuerySubmitted: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChanged,
+        modifier = modifier.fillMaxWidth(),
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+        trailingIcon = if (query.isEmpty()) {
+            null
+        } else {
+            {
+                IconButton(onClick = { onQueryChanged("") }) {
+                    Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.search_clear_query))
+                }
+            }
+        },
+        label = { Text(stringResource(R.string.search_offline)) },
+        placeholder = { Text(stringResource(R.string.search_hint)) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(
+            onSearch = {
+                onQuerySubmitted()
+                keyboardController?.hide()
+            },
+        ),
+    )
+}
+
+/** Wraps instead of scrolling, so the filter that a shortcut or a Library health tile turned on is always in view. */
+@Composable
+private fun QuickFlagRow(
+    spec: SavedFilterSpec,
+    onSpec: ((SavedFilterSpec) -> SavedFilterSpec) -> Unit,
+) {
+    val brokenStatuses = SearchSmartCollection.BROKEN.spec.healthStatuses
+    val brokenOnly = spec.healthStatuses.toSet() == brokenStatuses.toSet()
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ToggleChip(stringResource(R.string.search_pinned), spec.pinnedOnly) { onSpec { it.copy(pinnedOnly = !it.pinnedOnly) } }
+        ToggleChip(stringResource(R.string.search_recent), spec.recentOnly) { onSpec { it.copy(recentOnly = !it.recentOnly) } }
+        ToggleChip(stringResource(R.string.search_duplicates), spec.duplicatesOnly) { onSpec { it.copy(duplicatesOnly = !it.duplicatesOnly) } }
+        ToggleChip(stringResource(R.string.search_needs_attention), spec.includeNeedsAttention) {
+            onSpec { it.copy(includeNeedsAttention = !it.includeNeedsAttention) }
+        }
+        ToggleChip(stringResource(R.string.search_broken), brokenOnly) {
+            onSpec { it.copy(healthStatuses = if (brokenOnly) emptyList() else brokenStatuses) }
+        }
+        ToggleChip(stringResource(R.string.search_unsorted), spec.unsortedOnly) { onSpec { it.copy(unsortedOnly = !it.unsortedOnly) } }
+    }
+}
+
+/** Shown while any criteria apply, so they are never hidden behind a collapsed filter panel. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SmartCollectionRow(
-    activeCollection: SearchSmartCollection?,
-    onApplySmartCollection: (SearchSmartCollection) -> Unit,
+private fun CriteriaActions(
+    activeSavedFilterId: Long?,
+    onSave: () -> Unit,
+    onDeleteSavedFilter: (Long) -> Unit,
+    onClear: () -> Unit,
 ) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        if (activeSavedFilterId == null) {
+            TextButton(onClick = onSave) { Text(stringResource(R.string.search_save_search)) }
+        } else {
+            TextButton(onClick = { onDeleteSavedFilter(activeSavedFilterId) }) { Text(stringResource(R.string.search_delete_filter)) }
+        }
+        TextButton(onClick = onClear) { Text(stringResource(R.string.search_clear)) }
+    }
+}
+
+@Composable
+private fun MessagePanel(text: String) {
     GlassPanel {
         Text(
-            text = stringResource(R.string.search_smart_collections),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(modifier = Modifier.height(10.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SearchSmartCollection.entries.forEach { collection ->
-                val label = stringResource(collection.labelResource)
-                val collectionDescription = stringResource(R.string.search_smart_collection_description, label)
-                FilterChip(
-                    modifier = Modifier.semantics { contentDescription = collectionDescription },
-                    selected = activeCollection == collection,
-                    onClick = { onApplySmartCollection(collection) },
-                    label = { Text(label, modifier = Modifier.clearAndSetSemantics {}) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = when (collection) {
-                                SearchSmartCollection.PINNED -> Icons.Rounded.PushPin
-                                SearchSmartCollection.RECENT -> Icons.Rounded.BookmarkAdded
-                                SearchSmartCollection.DUPLICATES -> Icons.Rounded.Search
-                                SearchSmartCollection.NEEDS_ATTENTION -> Icons.Rounded.WarningAmber
-                            },
-                            contentDescription = null,
-                        )
-                    },
-                )
-            }
-        }
     }
 }
 
@@ -387,8 +392,27 @@ private fun SavedFiltersPanel(
     savedFilters: List<SavedFilter>,
     activeSavedFilterId: Long?,
     onSelectSavedFilter: (Long) -> Unit,
-    onDeleteSavedFilter: (Long) -> Unit,
-    onSaveCurrentFilter: () -> Unit,
+) {
+    GlassPanel {
+        Text(
+            text = stringResource(R.string.search_saved_searches),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            savedFilters.forEach { filter ->
+                ToggleChip(filter.name, activeSavedFilterId == filter.id) { onSelectSavedFilter(filter.id) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecentQueriesPanel(
+    recentQueries: List<RecentQuery>,
+    onRecentQuerySelected: (RecentQuery) -> Unit,
+    onClearRecentQueries: () -> Unit,
 ) {
     GlassPanel {
         Row(
@@ -397,150 +421,32 @@ private fun SavedFiltersPanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = stringResource(R.string.search_saved_searches),
+                text = stringResource(R.string.search_recent_queries),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            OutlinedButton(onClick = onSaveCurrentFilter) {
-                Text(stringResource(R.string.search_save_search))
+            TextButton(onClick = onClearRecentQueries) {
+                Text(stringResource(R.string.search_clear_history))
             }
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        if (savedFilters.isEmpty()) {
-            Text(
-                text = stringResource(R.string.search_no_saved_searches),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                savedFilters.forEach { filter ->
-                    FilterChip(
-                        selected = activeSavedFilterId == filter.id,
-                        onClick = { onSelectSavedFilter(filter.id) },
-                        label = { Text(filter.name) },
-                        trailingIcon = {
-                            IconButton(onClick = { onDeleteSavedFilter(filter.id) }) { Icon(
-                                imageVector = Icons.Rounded.ClearAll,
-                                contentDescription = stringResource(R.string.search_delete_filter),
-                            ) }
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SearchSuggestionsPanel(
-    query: String,
-    recentQueries: List<RecentQuery>,
-    suggestions: List<SearchSuggestion>,
-    onSuggestionSelected: (SearchSuggestion) -> Unit,
-    onRecentQuerySelected: (RecentQuery) -> Unit,
-    onClearRecentQueries: () -> Unit,
-) {
-    val showRecentQueries = query.isBlank() && recentQueries.isNotEmpty()
-    val showSuggestions = suggestions.isNotEmpty()
-    if (!showRecentQueries && !showSuggestions) return
-
-    GlassPanel {
-        if (showRecentQueries) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.search_recent_queries),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            recentQueries.forEach { recentQuery ->
+                AssistChip(
+                    onClick = { onRecentQuerySelected(recentQuery) },
+                    label = { Text(recentQuery.query) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 )
-                TextButton(onClick = onClearRecentQueries) {
-                    Text(stringResource(R.string.search_clear_history))
-                }
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                recentQueries.forEach { recentQuery ->
-                    AssistChip(
-                        onClick = { onRecentQuerySelected(recentQuery) },
-                        label = { Text(recentQuery.query) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                            )
-                        },
-                    )
-                }
-            }
-        }
-
-        if (showRecentQueries && showSuggestions) {
-            Spacer(modifier = Modifier.height(12.dp))
-        }
-
-        if (showSuggestions) {
-            Text(
-                text = stringResource(R.string.search_suggestions),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                suggestions.forEach { suggestion ->
-                    AssistChip(
-                        onClick = { onSuggestionSelected(suggestion) },
-                        label = { Text(suggestion.title) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = when (suggestion.type) {
-                                    SearchSuggestionType.SAVED_SEARCH -> Icons.Rounded.BookmarkAdded
-                                    SearchSuggestionType.CATEGORY -> Icons.AutoMirrored.Rounded.Label
-                                    SearchSuggestionType.TAG -> Icons.AutoMirrored.Rounded.Label
-                                    SearchSuggestionType.DOMAIN -> Icons.Rounded.Search
-                                    SearchSuggestionType.NOTE -> Icons.Rounded.WarningAmber
-                                    SearchSuggestionType.RECENT_QUERY -> Icons.Rounded.Search
-                                    SearchSuggestionType.WEBSITE_TITLE -> Icons.Rounded.Search
-                                    SearchSuggestionType.HEALTH -> Icons.Rounded.WarningAmber
-                                    SearchSuggestionType.FLAG -> Icons.Rounded.FilterAlt
-                                },
-                                contentDescription = null,
-                            )
-                        },
-                    )
-                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchFilterPanel(
     uiState: SearchUiState,
-    onToggleCategory: (Long) -> Unit,
-    onToggleTag: (String) -> Unit,
-    onToggleHealthStatus: (HealthStatus) -> Unit,
-    onTogglePriority: (WebsitePriority) -> Unit,
-    onToggleFollowUpStatus: (FollowUpStatus) -> Unit,
-    onPinnedOnlyChanged: (Boolean) -> Unit,
-    onRecentOnlyChanged: (Boolean) -> Unit,
-    onDuplicatesOnlyChanged: (Boolean) -> Unit,
-    onNeedsAttentionChanged: (Boolean) -> Unit,
-    onClearFilters: () -> Unit,
+    onSpec: ((SavedFilterSpec) -> SavedFilterSpec) -> Unit,
 ) {
+    val spec = uiState.spec
     GlassPanel {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -552,101 +458,67 @@ private fun SearchFilterPanel(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
-            TextButton(onClick = onClearFilters, enabled = uiState.hasActiveFilters) {
-                Text(stringResource(R.string.search_clear))
+            TextButton(onClick = { onSpec { SavedFilterSpec(query = it.query) } }, enabled = uiState.hasActiveFilters) {
+                Text(stringResource(R.string.search_clear_filters))
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
-        FilterSection(
-            title = stringResource(R.string.search_quick_flags),
-            content = {
-                ToggleChip(stringResource(R.string.search_pinned), uiState.pinnedOnly) { onPinnedOnlyChanged(!uiState.pinnedOnly) }
-                ToggleChip(stringResource(R.string.search_recent), uiState.recentOnly) { onRecentOnlyChanged(!uiState.recentOnly) }
-                ToggleChip(stringResource(R.string.search_duplicates), uiState.duplicatesOnly) { onDuplicatesOnlyChanged(!uiState.duplicatesOnly) }
-                ToggleChip(stringResource(R.string.search_needs_attention), uiState.includeNeedsAttention) { onNeedsAttentionChanged(!uiState.includeNeedsAttention) }
-            },
-        )
         FilterSection(
             title = stringResource(R.string.search_categories),
-            content = {
-                uiState.availableCategories.forEach { category ->
-                    ToggleChip(
-                        label = category.name,
-                        selected = category.id in uiState.selectedCategoryIds,
-                    ) { onToggleCategory(category.id) }
-                }
-            },
+            options = uiState.availableCategories,
+            label = { it.name },
+            isSelected = { it.id in spec.categoryIds },
+            onToggle = { category -> onSpec { it.copy(categoryIds = it.categoryIds.toggle(category.id)) } },
         )
         FilterSection(
             title = stringResource(R.string.search_tags),
-            content = {
-                uiState.availableTags.take(18).forEach { tag ->
-                    ToggleChip(
-                        label = tag.name,
-                        selected = tag.name in uiState.selectedTagNames,
-                    ) { onToggleTag(tag.name) }
-                }
-            },
+            options = uiState.availableTags,
+            label = { it.name },
+            isSelected = { it.name in spec.tagNames },
+            onToggle = { tag -> onSpec { it.copy(tagNames = it.tagNames.toggle(tag.name)) } },
         )
         FilterSection(
             title = stringResource(R.string.search_health),
-            content = {
-                HealthStatus.entries.forEach { status ->
-                    if (status != HealthStatus.UNKNOWN) {
-                        ToggleChip(
-                            label = stringResource(status.labelResource),
-                            selected = status in uiState.selectedHealthStatuses,
-                        ) { onToggleHealthStatus(status) }
-                    }
-                }
-            },
+            options = HealthStatus.entries - HealthStatus.UNKNOWN,
+            label = { stringResource(it.labelResource) },
+            isSelected = { it in spec.healthStatuses },
+            onToggle = { status -> onSpec { it.copy(healthStatuses = it.healthStatuses.toggle(status)) } },
         )
         FilterSection(
             title = stringResource(R.string.search_priority),
-            content = {
-                WebsitePriority.entries.forEach { priority ->
-                    ToggleChip(
-                        label = stringResource(priority.labelResource),
-                        selected = priority in uiState.selectedPriorities,
-                    ) { onTogglePriority(priority) }
-                }
-            },
+            options = WebsitePriority.entries,
+            label = { stringResource(it.labelResource) },
+            isSelected = { it in spec.priorities },
+            onToggle = { priority -> onSpec { it.copy(priorities = it.priorities.toggle(priority)) } },
         )
         FilterSection(
             title = stringResource(R.string.search_follow_up),
-            content = {
-                FollowUpStatus.entries.forEach { status ->
-                    if (status != FollowUpStatus.NONE) {
-                        ToggleChip(
-                            label = stringResource(status.labelResource),
-                            selected = status in uiState.selectedFollowUpStatuses,
-                        ) { onToggleFollowUpStatus(status) }
-                    }
-                }
-            },
+            options = FollowUpStatus.entries - FollowUpStatus.NONE,
+            label = { stringResource(it.labelResource) },
+            isSelected = { it in spec.followUpStatuses },
+            onToggle = { status -> onSpec { it.copy(followUpStatuses = it.followUpStatuses.toggle(status)) } },
         )
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilterSection(
+private fun <T> FilterSection(
     title: String,
-    content: @Composable () -> Unit,
+    options: List<T>,
+    label: @Composable (T) -> String,
+    isSelected: (T) -> Boolean,
+    onToggle: (T) -> Unit,
 ) {
+    if (options.isEmpty()) return
     Text(
         text = title,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Spacer(modifier = Modifier.height(8.dp))
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        content()
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(options) { option ->
+            ToggleChip(label(option), isSelected(option)) { onToggle(option) }
+        }
     }
-    Spacer(modifier = Modifier.height(12.dp))
 }
 
 @Composable
@@ -663,58 +535,61 @@ private fun ToggleChip(
 }
 
 @Composable
-private fun SearchGroup(
-    group: SearchResultGroup,
-    onOpenWebsite: (SearchResultItem) -> Unit,
+private fun SearchResultRow(
+    item: WebsiteListItem,
+    categoryName: String?,
+    terms: List<String>,
+    onOpen: () -> Unit,
+    onEdit: () -> Unit,
 ) {
-    GlassPanel {
-        Text(
-            text = group.title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            group.results.forEach { item ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenWebsite(item) },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = item.title, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = item.normalizedUrl,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (item.tagNames.isNotEmpty()) {
-                            Text(
-                                text = item.tagNames.joinToString(" · "),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (item.matchedFields.isNotEmpty()) {
-                            Text(
-                                text = stringResource(R.string.search_matched_fields, item.matchedFields.map { field -> matchedFieldLabel(field) }.joinToString()),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary,
-                            )
-                        }
-                    }
+    GlassPanel(contentPadding = PaddingValues(0.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpen)
+                    .padding(start = 16.dp, top = 12.dp, bottom = 12.dp),
+            ) {
+                Text(
+                    text = item.title,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = item.normalizedUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(item.healthStatus.labelResource),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = item.healthStatus.color,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = healthStatusColor(item.healthStatus),
+                    )
+                    Text(
+                        text = (listOfNotNull(categoryName) + item.tagNames).joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // ponytail: terms are accent folded, the note is not, so an accented note match still lists the link without this line.
+                item.note?.takeIf { note -> terms.any { note.contains(it, ignoreCase = true) } }?.let { note ->
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            IconButton(onClick = onEdit) {
+                Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.search_edit_website, item.title))
             }
         }
     }
@@ -722,10 +597,12 @@ private fun SearchGroup(
 
 @Composable
 private fun SaveFilterDialog(
+    existingNames: Set<String>,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
     var name by rememberSaveable { mutableStateOf("") }
+    val taken = name.trim() in existingNames
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.search_save_filter_title)) },
@@ -735,11 +612,17 @@ private fun SaveFilterDialog(
                 onValueChange = { name = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.search_filter_name)) },
+                isError = taken,
+                supportingText = if (taken) {
+                    { Text(stringResource(R.string.search_name_taken)) }
+                } else {
+                    null
+                },
                 singleLine = true,
             )
         },
         confirmButton = {
-            TextButton(onClick = { onSave(name) }) {
+            TextButton(onClick = { onSave(name) }, enabled = name.isNotBlank() && !taken) {
                 Text(stringResource(R.string.search_save))
             }
         },
@@ -751,33 +634,5 @@ private fun SaveFilterDialog(
     )
 }
 
-private val HealthStatus.color: Color
-    get() = when (this) {
-        HealthStatus.OK -> Color(0xFF66BB6A)
-        HealthStatus.LOGIN_REQUIRED,
-        HealthStatus.BLOCKED,
-        HealthStatus.REDIRECTED,
-        HealthStatus.DNS_FAILED,
-        HealthStatus.SSL_ISSUE,
-        -> Color(0xFFFFC107)
-        HealthStatus.DEAD,
-        HealthStatus.TIMEOUT,
-        -> Color(0xFFEF5350)
-        HealthStatus.UNKNOWN -> Color(0xFF90A4AE)
-    }
-
-@Composable
-private fun matchedFieldLabel(field: String): String = when (field) {
-    "title" -> stringResource(R.string.search_match_title)
-    "domain" -> stringResource(R.string.search_match_domain)
-    "url" -> stringResource(R.string.search_match_url)
-    "final" -> stringResource(R.string.search_match_final)
-    "category" -> stringResource(R.string.search_match_category)
-    "tag" -> stringResource(R.string.search_match_tag)
-    "note" -> stringResource(R.string.search_match_note)
-    "pinned" -> stringResource(R.string.search_match_pinned)
-    "duplicate" -> stringResource(R.string.search_match_duplicate)
-    "follow-up" -> stringResource(R.string.search_match_follow_up)
-    "priority" -> stringResource(R.string.search_match_priority)
-    else -> field
-}
+private fun <T> List<T>.toggle(value: T): List<T> =
+    if (value in this) this - value else this + value

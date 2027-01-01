@@ -1,65 +1,80 @@
 package com.linknest.feature.dashboard
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.core.graphics.toColorInt
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.plus
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ManageSearch
-import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -68,26 +83,45 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-
+import com.linknest.core.designsystem.component.CategoryEditorSheet
+import com.linknest.core.designsystem.healthStatusColor
 import com.linknest.core.designsystem.labelResource
 import com.linknest.core.model.DashboardCategory
-import com.linknest.core.model.DashboardSmartSection
 import com.linknest.core.model.LayoutMode
 import com.linknest.core.model.WebsiteListItem
+import kotlinx.coroutines.launch
+
+/** For text a tile's description already contains; a screen reader would say it twice. */
+private val spokenByTile = Modifier.semantics { hideFromAccessibility() }
+
+/** The one sheet or dialog that can be open; its target id belongs to a link or to a category, never both. */
+private enum class DashboardSheet(val forWebsite: Boolean) {
+    WEBSITE_ACTIONS(true),
+    WEBSITE_REORDER(true),
+    WEBSITE_DELETE(true),
+    CATEGORY_ACTIONS(false),
+    CATEGORY_REORDER(false),
+    CATEGORY_EDIT(false),
+    CATEGORY_DELETE(false),
+}
 
 @Composable
 fun DashboardRoute(
@@ -102,12 +136,19 @@ fun DashboardRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val openWebsite = { website: WebsiteListItem ->
+        viewModel.onWebsiteOpened(website.id)
+        onOpenWebsite(website.id, website.normalizedUrl)
+    }
 
     LaunchedEffect(uiState.userMessage) {
         uiState.userMessage?.let { message ->
             snackbarHostState.showSnackbar(message)
             viewModel.onMessageConsumed()
         }
+    }
+    LaunchedEffect(uiState.isLoading) {
+        if (!uiState.isLoading) viewModel.takeDeepLinkedWebsite()?.let(openWebsite)
     }
 
     DashboardScreen(
@@ -122,12 +163,9 @@ fun DashboardRoute(
         onSearchQueryChanged = viewModel::onSearchQueryChanged,
         onLayoutModeChanged = viewModel::onLayoutModeChanged,
         onToggleCategory = viewModel::onToggleCategoryCollapsed,
-        onOpenWebsite = { website ->
-            viewModel.onWebsiteOpened(website.id)
-            onOpenWebsite(website.id, website.normalizedUrl)
-        },
-        onMoveCategory = viewModel::onMoveCategory,
-        onMoveWebsite = viewModel::onMoveWebsite,
+        onOpenWebsite = openWebsite,
+        onMoveCategoryToIndex = viewModel::onMoveCategoryToIndex,
+        onMoveWebsiteToIndex = viewModel::onMoveWebsiteToIndex,
         onMoveWebsiteToCategory = viewModel::onMoveWebsiteToCategory,
         onDeleteWebsite = viewModel::onDeleteWebsite,
         onSetPinned = viewModel::onSetPinned,
@@ -151,8 +189,8 @@ private fun DashboardScreen(
     onLayoutModeChanged: (LayoutMode) -> Unit,
     onToggleCategory: (Long) -> Unit,
     onOpenWebsite: (WebsiteListItem) -> Unit,
-    onMoveCategory: (Long, Int) -> Unit,
-    onMoveWebsite: (Long, Long, Int) -> Unit,
+    onMoveCategoryToIndex: (Long, Int) -> Unit,
+    onMoveWebsiteToIndex: (Long, Long, Int) -> Unit,
     onMoveWebsiteToCategory: (Long, Long) -> Unit,
     onDeleteWebsite: (Long) -> Unit,
     onSetPinned: (Long, Boolean) -> Unit,
@@ -160,136 +198,145 @@ private fun DashboardScreen(
     onArchiveCategory: (Long) -> Unit,
     onDeleteCategory: (Long) -> Unit,
 ) {
+    val categories = uiState.dashboard.categories
+    val grid = uiState.dashboard.layoutMode == LayoutMode.GRID
+    val searching = uiState.searchQuery.isNotBlank()
     val queryFocusRequester = remember { FocusRequester() }
-    var websiteActionId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var categoryActionId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var websiteDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var categoryDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var categoryEditId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var categoryReorderId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var websiteReorderId by rememberSaveable { mutableStateOf<Long?>(null) }
-    val websiteActionTarget = websiteActionId?.let { id ->
-        uiState.dashboard.categories.firstNotNullOfOrNull { category -> category.websites.firstOrNull { it.id == id } }
+    val gridState = rememberLazyGridState()
+    val onToggleLayout = { onLayoutModeChanged(if (grid) LayoutMode.LIST else LayoutMode.GRID) }
+    val changeQuery = { query: String ->
+        gridState.requestScrollToItem(0)
+        onSearchQueryChanged(query)
     }
-    val categoryActionTarget = categoryActionId?.let { id -> uiState.dashboard.categories.firstOrNull { it.id == id } }
-    val websiteDeleteTarget = websiteDeleteId?.let { id ->
-        uiState.dashboard.categories.firstNotNullOfOrNull { category -> category.websites.firstOrNull { it.id == id } }
+    BackHandler(enabled = searching) { changeQuery("") }
+
+    var sheet by rememberSaveable { mutableStateOf<DashboardSheet?>(null) }
+    var sheetTargetId by rememberSaveable { mutableLongStateOf(0L) }
+    val openSheet = { kind: DashboardSheet, targetId: Long ->
+        sheetTargetId = targetId
+        sheet = kind
     }
-    val categoryDeleteTarget = categoryDeleteId?.let { id -> uiState.dashboard.categories.firstOrNull { it.id == id } }
-    val categoryEditTarget = categoryEditId?.let { id -> uiState.dashboard.categories.firstOrNull { it.id == id } }
-    val categoryReorderTarget = categoryReorderId?.let { id -> uiState.dashboard.categories.firstOrNull { it.id == id } }
-    val websiteReorderTarget = websiteReorderId?.let { id ->
-        uiState.dashboard.categories.firstNotNullOfOrNull { category -> category.websites.firstOrNull { it.id == id } }
+    val closeSheet = { sheet = null }
+    val sheetWebsite = if (sheet?.forWebsite == true) {
+        categories.firstNotNullOfOrNull { category -> category.websites.firstOrNull { it.id == sheetTargetId } }
+    } else {
+        null
+    }
+    val sheetCategory = if (sheet?.forWebsite == false) categories.firstOrNull { it.id == sheetTargetId } else null
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
+    LaunchedEffect(uiState.isLoading, categories) {
+        if (!uiState.isLoading && sheet != null && sheetWebsite == null && sheetCategory == null) {
+            sheet = null
+            snackbarHostState.showSnackbar(resources.getString(R.string.dashboard_selection_unavailable))
+        }
     }
 
-    val resources = LocalResources.current
-    LaunchedEffect(uiState.isLoading, uiState.dashboard.categories) {
-        if (!uiState.isLoading) {
-            val missing = (websiteActionId != null && websiteActionTarget == null) ||
-                (categoryActionId != null && categoryActionTarget == null) ||
-                (websiteDeleteId != null && websiteDeleteTarget == null) ||
-                (categoryDeleteId != null && categoryDeleteTarget == null) ||
-                (categoryEditId != null && categoryEditTarget == null) ||
-                (categoryReorderId != null && categoryReorderTarget == null) ||
-                (websiteReorderId != null && websiteReorderTarget == null)
-            if (missing) {
-                if (websiteActionTarget == null) websiteActionId = null
-                if (categoryActionTarget == null) categoryActionId = null
-                if (websiteDeleteTarget == null) websiteDeleteId = null
-                if (categoryDeleteTarget == null) categoryDeleteId = null
-                if (categoryEditTarget == null) categoryEditId = null
-                if (categoryReorderTarget == null) categoryReorderId = null
-                if (websiteReorderTarget == null) websiteReorderId = null
-                snackbarHostState.showSnackbar(resources.getString(R.string.dashboard_selection_unavailable))
+    // A deep-linked category is opened and scrolled to once.
+    var focusHandled by rememberSaveable { mutableStateOf(false) }
+    val focusTarget = if (focusHandled) null else categories.firstOrNull { it.id == uiState.focusedCategoryId }
+    LaunchedEffect(focusTarget?.id, focusTarget?.isCollapsed) {
+        when {
+            focusTarget == null -> Unit
+            focusTarget.isCollapsed -> onToggleCategory(focusTarget.id) // Runs again once it is expanded.
+            else -> {
+                val leadingItems = if (uiState.dashboard.pinned.isEmpty()) 1 else 2
+                gridState.requestScrollToItem(
+                    leadingItems + categories.takeWhile { it.id != focusTarget.id }
+                        .sumOf { 1 + if (it.isCollapsed) 0 else it.websites.size },
+                )
+                focusHandled = true
             }
         }
     }
 
-    websiteActionTarget?.let { website ->
-        WebsiteActionsSheet(
-            website = website,
-            categories = uiState.dashboard.categories,
-            onDismiss = { websiteActionId = null },
-            onEdit = { websiteActionId = null; onEditWebsite(website.id) },
-            onReorderInCategory = {
-                websiteActionId = null
-                websiteReorderId = website.id
-            },
-            onRelocate = { targetCategoryId ->
-                websiteActionId = null
-                if (targetCategoryId != website.categoryId) onMoveWebsiteToCategory(website.id, targetCategoryId)
-            },
-            onPinToggle = { websiteActionId = null; onSetPinned(website.id, !website.isPinned) },
-            onDelete = { websiteActionId = null; websiteDeleteId = website.id },
-        )
-    }
-    categoryActionTarget?.let { category ->
-        CategoryActionsSheet(
-            category = category,
-            onDismiss = { categoryActionId = null },
-            onEdit = { categoryActionId = null; categoryEditId = category.id },
-            onReorder = {
-                categoryActionId = null
-                categoryReorderId = category.id
-            },
-            onArchive = { categoryActionId = null; onArchiveCategory(category.id) },
-            onDelete = { categoryActionId = null; categoryDeleteId = category.id },
-        )
-    }
-    categoryReorderTarget?.let { category ->
-        val currentIndex = uiState.dashboard.categories.indexOfFirst { it.id == category.id }
-        if (currentIndex >= 0) {
-            CategoryReorderSheet(
-                categories = uiState.dashboard.categories,
-                selectedCategoryId = category.id,
-                onDismiss = { categoryReorderId = null },
-                onMoveToIndex = { index ->
-                    onMoveCategory(category.id, index - currentIndex)
-                    categoryReorderId = null
+    sheetWebsite?.let { website ->
+        when (sheet) {
+            DashboardSheet.WEBSITE_REORDER -> uiState.allCategories.firstOrNull { it.id == website.categoryId }?.let { category ->
+                ReorderSheet(
+                    title = stringResource(R.string.dashboard_place_name, website.title),
+                    subtitle = category.name,
+                    entries = category.websites.map { it.id to it.title },
+                    selectedId = website.id,
+                    onDismiss = closeSheet,
+                    onMoveToIndex = { index -> closeSheet(); onMoveWebsiteToIndex(category.id, website.id, index) },
+                )
+            }
+            DashboardSheet.WEBSITE_DELETE -> ConfirmDeleteDialog(
+                title = stringResource(R.string.dashboard_delete_website),
+                message = stringResource(R.string.dashboard_confirm_delete_website, website.title),
+                onDismiss = closeSheet,
+                onConfirm = { closeSheet(); onDeleteWebsite(website.id) },
+            )
+            else -> WebsiteActionsSheet(
+                website = website,
+                categories = uiState.allCategories,
+                onDismiss = closeSheet,
+                onEdit = { closeSheet(); onEditWebsite(website.id) },
+                onShare = { closeSheet(); context.shareLink(website) },
+                onCopyLink = {
+                    closeSheet()
+                    context.copyLink(website)
+                    // Newer versions of Android show their own confirmation.
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.dashboard_link_copied)) }
+                    }
                 },
+                onReorderInCategory = { sheet = DashboardSheet.WEBSITE_REORDER },
+                onRelocate = { categoryId -> closeSheet(); onMoveWebsiteToCategory(website.id, categoryId) },
+                onPinToggle = { closeSheet(); onSetPinned(website.id, !website.isPinned) },
+                onDelete = { sheet = DashboardSheet.WEBSITE_DELETE },
             )
         }
     }
-    websiteReorderTarget?.let { website ->
-        val category = uiState.dashboard.categories.firstOrNull { it.id == website.categoryId }
-        val currentIndex = category?.websites?.indexOfFirst { it.id == website.id } ?: -1
-        if (category != null && currentIndex >= 0) {
-            WebsiteReorderSheet(
+    sheetCategory?.let { category ->
+        when (sheet) {
+            DashboardSheet.CATEGORY_REORDER -> ReorderSheet(
+                title = stringResource(R.string.dashboard_place_name, category.name),
+                subtitle = null,
+                entries = uiState.allCategories.map { it.id to it.name },
+                selectedId = category.id,
+                onDismiss = closeSheet,
+                onMoveToIndex = { index -> closeSheet(); onMoveCategoryToIndex(category.id, index) },
+            )
+            DashboardSheet.CATEGORY_EDIT -> CategoryEditorSheet(
+                title = stringResource(R.string.dashboard_edit_category),
+                submitLabel = stringResource(R.string.dashboard_save_category),
+                initialName = category.name,
+                initialColorHex = category.colorHex,
+                initialIcon = category.iconValue,
+                takenNames = uiState.allCategories.filter { it.id != category.id }.mapTo(mutableSetOf()) { it.name },
+                onDismiss = closeSheet,
+                onSubmit = { name, colorHex, iconValue ->
+                    closeSheet()
+                    onUpdateCategory(category.id, name, colorHex, iconValue)
+                },
+            )
+            DashboardSheet.CATEGORY_DELETE -> {
+                // While searching, the shown category holds only the matches, but every link in it is deleted.
+                val total = (uiState.allCategories.firstOrNull { it.id == category.id } ?: category).websiteCount
+                ConfirmDeleteDialog(
+                    title = stringResource(R.string.dashboard_delete_category),
+                    message = stringResource(
+                        R.string.dashboard_confirm_delete_category,
+                        category.name,
+                        pluralStringResource(R.plurals.dashboard_website_count, total, total),
+                    ),
+                    onDismiss = closeSheet,
+                    onConfirm = { closeSheet(); onDeleteCategory(category.id) },
+                )
+            }
+            else -> CategoryActionsSheet(
                 category = category,
-                selectedWebsiteId = website.id,
-                onDismiss = { websiteReorderId = null },
-                onMoveToIndex = { index ->
-                    onMoveWebsite(website.categoryId, website.id, index - currentIndex)
-                    websiteReorderId = null
-                },
+                onDismiss = closeSheet,
+                onEdit = { sheet = DashboardSheet.CATEGORY_EDIT },
+                onReorder = { sheet = DashboardSheet.CATEGORY_REORDER },
+                onArchive = { closeSheet(); onArchiveCategory(category.id) },
+                onDelete = { sheet = DashboardSheet.CATEGORY_DELETE },
             )
         }
-    }
-    categoryEditTarget?.let { category ->
-        EditCategorySheet(
-            category = category,
-            onDismiss = { categoryEditId = null },
-            onSubmit = { name, colorHex, iconValue ->
-                onUpdateCategory(category.id, name, colorHex, iconValue)
-                categoryEditId = null
-            },
-        )
-    }
-    websiteDeleteTarget?.let { website ->
-        ConfirmDeleteDialog(
-            title = stringResource(R.string.dashboard_delete_website),
-            message = stringResource(R.string.dashboard_confirm_delete_website, website.title),
-            onDismiss = { websiteDeleteId = null },
-            onConfirm = { onDeleteWebsite(website.id); websiteDeleteId = null },
-        )
-    }
-    categoryDeleteTarget?.let { category ->
-        ConfirmDeleteDialog(
-            title = stringResource(R.string.dashboard_delete_category),
-            message = stringResource(R.string.dashboard_confirm_delete_category, category.name),
-            onDismiss = { categoryDeleteId = null },
-            onConfirm = { onDeleteCategory(category.id); categoryDeleteId = null },
-        )
     }
 
     Box(
@@ -313,9 +360,7 @@ private fun DashboardScreen(
                         true
                     }
                     event.isCtrlPressed && event.key == Key.G -> {
-                        onLayoutModeChanged(
-                            if (uiState.dashboard.layoutMode == LayoutMode.GRID) LayoutMode.LIST else LayoutMode.GRID,
-                        )
+                        onToggleLayout()
                         true
                     }
                     event.isCtrlPressed && event.key == Key.H -> {
@@ -327,15 +372,32 @@ private fun DashboardScreen(
             },
     ) {
         Scaffold(
+            modifier = Modifier.imePadding(),
             containerColor = Color.Transparent,
+            topBar = {
+                // The layout toggle needs the loaded preference.
+                if (!uiState.isLoading) {
+                    DashboardTopBar(
+                        searchQuery = uiState.searchQuery,
+                        grid = grid,
+                        queryFocusRequester = queryFocusRequester,
+                        onSearchQueryChanged = changeQuery,
+                        onToggleLayout = onToggleLayout,
+                        onOpenSearch = onOpenSearch,
+                        onOpenSettings = onOpenSettings,
+                    )
+                }
+            },
             snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
-                FloatingActionButton(
+                val addLabel = stringResource(R.string.dashboard_add_website)
+                ExtendedFloatingActionButton(
+                    text = { Text(addLabel) },
+                    icon = { Icon(Icons.Rounded.Add, contentDescription = addLabel) },
                     onClick = onAddWebsite,
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.dashboard_add_website))
-                }
+                    // Spelled out only while there is nothing saved yet.
+                    expanded = !uiState.isLoading && uiState.allCategories.all { it.websites.isEmpty() },
+                )
             },
         ) { innerPadding ->
             if (uiState.isLoading) {
@@ -344,47 +406,42 @@ private fun DashboardScreen(
                     CircularProgressIndicator(modifier = Modifier.semantics { contentDescription = loadingLabel })
                 }
             } else {
-                val columns = if (uiState.dashboard.layoutMode == LayoutMode.GRID) {
-                    GridCells.Adaptive(uiState.dashboard.adaptiveGridMinSizeDp.dp)
-                } else GridCells.Fixed(1)
                 val fallbackAccent = MaterialTheme.colorScheme.primary
+                val emptyText = when {
+                    categories.isEmpty() && searching -> R.string.dashboard_no_matches to R.string.dashboard_no_matches_hint
+                    categories.isEmpty() -> R.string.dashboard_no_categories to R.string.dashboard_no_categories_hint
+                    categories.all { it.websites.isEmpty() } -> R.string.dashboard_empty to R.string.dashboard_empty_hint
+                    else -> null
+                }
                 LazyVerticalGrid(
-                    columns = columns,
-                    modifier = Modifier.fillMaxSize().padding(innerPadding),
-                    contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    columns = GridCells.Adaptive(if (grid) uiState.dashboard.adaptiveGridMinSizeDp.dp else 360.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    state = gridState,
+                    // The bottom space lets the last link scroll clear of the add button.
+                    contentPadding = remember(innerPadding) {
+                        innerPadding + PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp)
+                    },
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    item(key = "dashboard-header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
-                        DashboardHeader(
-                            searchQuery = uiState.searchQuery,
-                            layoutMode = uiState.dashboard.layoutMode,
-                            queryFocusRequester = queryFocusRequester,
-                            onSearchQueryChanged = onSearchQueryChanged,
-                            onLayoutModeChanged = onLayoutModeChanged,
-                            onOpenSearch = onOpenSearch,
-                            onOpenSettings = onOpenSettings,
-                        )
-                    }
-                    uiState.dashboard.pinnedSection?.takeIf { it.websites.isNotEmpty() }?.let { pinned ->
+                    // A constant first item keeps a grid at the top there when items are added, moved or filtered.
+                    item(key = "top", span = { GridItemSpan(maxLineSpan) }, contentType = "top") { Spacer(Modifier) }
+                    if (uiState.dashboard.pinned.isNotEmpty()) {
                         item(key = "pinned", span = { GridItemSpan(maxLineSpan) }, contentType = "pinned") {
-                            PinnedSection(section = pinned, onOpenWebsite = onOpenWebsite)
+                            PinnedSection(uiState.dashboard.pinned, onOpenWebsite, Modifier.animateItem())
                         }
                     }
-                    if (uiState.dashboard.categories.isEmpty()) {
-                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
-                            Text(stringResource(R.string.dashboard_no_matches))
-                        }
-                    }
-                    uiState.dashboard.categories.forEach { category ->
+                    categories.forEach { category ->
                         val accentColor = category.colorHex.toColorOr(fallbackAccent)
                         item(key = "category-${category.id}", span = { GridItemSpan(maxLineSpan) }, contentType = "category") {
                             CategoryHeader(
                                 category = category,
                                 accentColor = accentColor,
-                                focusedCategoryId = uiState.focusedCategoryId,
+                                isFocused = uiState.focusedCategoryId == category.id,
+                                canCollapse = !searching,
                                 onToggleCategory = { onToggleCategory(category.id) },
-                                onCategoryLongPress = { categoryActionId = category.id },
+                                onShowActions = { openSheet(DashboardSheet.CATEGORY_ACTIONS, category.id) },
+                                modifier = Modifier.animateItem(),
                             )
                         }
                         if (!category.isCollapsed) {
@@ -392,13 +449,17 @@ private fun DashboardScreen(
                                 WebsiteTile(
                                     website = website,
                                     accentColor = accentColor,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    layoutMode = uiState.dashboard.layoutMode,
-                                    isFocused = uiState.focusedWebsiteId == website.id,
+                                    grid = grid,
                                     onOpenWebsite = { onOpenWebsite(website) },
-                                    onLongPress = { websiteActionId = website.id },
+                                    onShowActions = { openSheet(DashboardSheet.WEBSITE_ACTIONS, website.id) },
+                                    modifier = Modifier.animateItem(),
                                 )
                             }
+                        }
+                    }
+                    emptyText?.let { (title, hint) ->
+                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }, contentType = "empty") {
+                            EmptyState(stringResource(title), stringResource(hint), Modifier.animateItem())
                         }
                     }
                 }
@@ -408,155 +469,99 @@ private fun DashboardScreen(
 }
 
 @Composable
-private fun DashboardHeader(
+private fun DashboardTopBar(
     searchQuery: String,
-    layoutMode: LayoutMode,
+    grid: Boolean,
     queryFocusRequester: FocusRequester,
     onSearchQueryChanged: (String) -> Unit,
-    onLayoutModeChanged: (LayoutMode) -> Unit,
+    onToggleLayout: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-    ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
-            if (maxWidth < 420.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    DashboardSearchField(
-                        searchQuery = searchQuery,
-                        queryFocusRequester = queryFocusRequester,
-                        onSearchQueryChanged = onSearchQueryChanged,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        LayoutToggle(
-                            layoutMode = layoutMode,
-                            onLayoutModeChanged = onLayoutModeChanged,
-                        )
-                        DashboardHeaderActions(
-                            onOpenSearch = onOpenSearch,
-                            onOpenSettings = onOpenSettings,
-                        )
+    // Opaque, because the links scroll beneath it.
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(start = 16.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChanged,
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(queryFocusRequester),
+                // Merged into the field, this is its spoken name once the placeholder is gone.
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.dashboard_search)) },
+                trailingIcon = {
+                    if (searchQuery.isEmpty()) {
+                        IconButton(onClick = onOpenSearch) {
+                            Icon(Icons.Rounded.Tune, contentDescription = stringResource(R.string.dashboard_open_search))
+                        }
+                    } else {
+                        IconButton(onClick = { onSearchQueryChanged("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.dashboard_clear_search))
+                        }
                     }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DashboardSearchField(
-                        searchQuery = searchQuery,
-                        queryFocusRequester = queryFocusRequester,
-                        onSearchQueryChanged = onSearchQueryChanged,
-                        modifier = Modifier.weight(1f),
-                    )
-                    LayoutToggle(
-                        layoutMode = layoutMode,
-                        onLayoutModeChanged = onLayoutModeChanged,
-                    )
-                    DashboardHeaderActions(
-                        onOpenSearch = onOpenSearch,
-                        onOpenSettings = onOpenSettings,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DashboardSearchField(
-    searchQuery: String,
-    queryFocusRequester: FocusRequester,
-    onSearchQueryChanged: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    OutlinedTextField(
-        value = searchQuery,
-        onValueChange = onSearchQueryChanged,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .focusRequester(queryFocusRequester),
-        leadingIcon = {
-            Icon(
-                Icons.AutoMirrored.Rounded.ManageSearch,
-                contentDescription = stringResource(R.string.dashboard_search),
+                },
+                placeholder = { Text(stringResource(R.string.dashboard_search_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
             )
-        },
-        placeholder = { Text(stringResource(R.string.dashboard_search_hint)) },
-        singleLine = true,
-        shape = RoundedCornerShape(16.dp),
-        colors = TextFieldDefaults.colors(
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f),
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f),
-        ),
-    )
-}
-
-@Composable
-private fun DashboardHeaderActions(
-    onOpenSearch: () -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onOpenSearch) {
-            Icon(Icons.AutoMirrored.Rounded.ManageSearch, contentDescription = stringResource(R.string.dashboard_open_search))
-        }
-        IconButton(onClick = onOpenSettings) {
-            Icon(Icons.Rounded.Settings, contentDescription = stringResource(R.string.dashboard_settings))
-        }
-    }
-}
-
-@Composable
-private fun LayoutToggle(layoutMode: LayoutMode, onLayoutModeChanged: (LayoutMode) -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(modifier = Modifier.semantics { selected = layoutMode == LayoutMode.LIST }, onClick = { onLayoutModeChanged(LayoutMode.LIST) }) {
-                Icon(Icons.Rounded.ViewAgenda, contentDescription = stringResource(R.string.dashboard_list_mode), tint = if (layoutMode == LayoutMode.LIST) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(onClick = onToggleLayout) {
+                Icon(
+                    if (grid) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                    contentDescription = stringResource(if (grid) R.string.dashboard_list_mode else R.string.dashboard_grid_mode),
+                )
             }
-            IconButton(modifier = Modifier.semantics { selected = layoutMode == LayoutMode.GRID }, onClick = { onLayoutModeChanged(LayoutMode.GRID) }) {
-                Icon(Icons.Rounded.GridView, contentDescription = stringResource(R.string.dashboard_grid_mode), tint = if (layoutMode == LayoutMode.GRID) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Rounded.Settings, contentDescription = stringResource(R.string.dashboard_settings))
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PinnedSection(section: DashboardSmartSection, onOpenWebsite: (WebsiteListItem) -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+private fun EmptyState(title: String, hint: String, modifier: Modifier) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(stringResource(R.string.dashboard_pinned), fontWeight = FontWeight.SemiBold)
-            Spacer(modifier = Modifier.height(10.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                section.websites.forEach { website ->
-                    AssistChip(
-                        onClick = { onOpenWebsite(website) },
-                        label = { Text(website.title) },
-                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = stringResource(R.string.dashboard_pinned)) },
-                    )
-                }
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(
+            hint,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun PinnedSection(websites: List<WebsiteListItem>, onOpenWebsite: (WebsiteListItem) -> Unit, modifier: Modifier) {
+    Column(modifier = modifier) {
+        Text(
+            stringResource(R.string.dashboard_pinned),
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Without keys the row stays at its start when another link becomes the most opened one.
+            items(websites) { website ->
+                AssistChip(
+                    onClick = { onOpenWebsite(website) },
+                    label = { Text(website.title, modifier = Modifier.widthIn(max = 200.dp), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
             }
         }
     }
@@ -566,49 +571,51 @@ private fun PinnedSection(section: DashboardSmartSection, onOpenWebsite: (Websit
 private fun CategoryHeader(
     category: DashboardCategory,
     accentColor: Color,
-    focusedCategoryId: Long?,
+    isFocused: Boolean,
+    canCollapse: Boolean,
     onToggleCategory: () -> Unit,
-    onCategoryLongPress: () -> Unit,
+    onShowActions: () -> Unit,
+    modifier: Modifier,
 ) {
     val expandedState = stringResource(if (category.isCollapsed) R.string.dashboard_collapsed else R.string.dashboard_expanded)
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth()
-                    .semantics { stateDescription = expandedState }
-                    .combinedClickable(
-                        onClick = onToggleCategory,
-                        onClickLabel = stringResource(if (category.isCollapsed) R.string.dashboard_expand_category else R.string.dashboard_collapse_category),
-                        onLongClick = onCategoryLongPress,
-                        onLongClickLabel = stringResource(R.string.dashboard_category_actions),
-                    ),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier.size(42.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(category.iconValue ?: category.name.take(1))
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(category.name, fontWeight = FontWeight.SemiBold)
-                        Text(pluralStringResource(R.plurals.dashboard_website_count, category.websiteCount, category.websiteCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                if (focusedCategoryId == category.id) {
-                    Icon(Icons.Rounded.PushPin, contentDescription = stringResource(R.string.dashboard_focused_category), tint = accentColor)
-                }
+    val toggleLabel = stringResource(if (category.isCollapsed) R.string.dashboard_expand_category else R.string.dashboard_collapse_category)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isFocused) accentColor.copy(alpha = 0.16f) else Color.Transparent)
+            .semantics {
+                heading() // Screen readers jump from category to category instead of through every link.
+                stateDescription = expandedState
             }
-
+            .combinedClickable(
+                onClick = onToggleCategory,
+                onClickLabel = toggleLabel.takeIf { canCollapse },
+                onLongClick = onShowActions,
+                onLongClickLabel = stringResource(R.string.dashboard_category_actions),
+            )
+            .padding(start = 14.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(42.dp).background(accentColor.copy(alpha = 0.16f), CircleShape).clearAndSetSemantics {},
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(category.iconValue ?: category.name.take(1))
         }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(category.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            SecondaryText(pluralStringResource(R.plurals.dashboard_website_count, category.websiteCount, category.websiteCount))
+        }
+        if (canCollapse) {
+            Icon(
+                if (category.isCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        MoreActionsButton(name = category.name, onClick = onShowActions)
     }
 }
 
@@ -616,23 +623,17 @@ private fun CategoryHeader(
 private fun WebsiteTile(
     website: WebsiteListItem,
     accentColor: Color,
-    modifier: Modifier,
-    layoutMode: LayoutMode,
-    isFocused: Boolean,
+    grid: Boolean,
     onOpenWebsite: () -> Unit,
-    onLongPress: () -> Unit,
+    onShowActions: () -> Unit,
+    modifier: Modifier,
 ) {
-    val grid = layoutMode == LayoutMode.GRID
     val resources = LocalResources.current
     val healthLabel = stringResource(website.healthStatus.labelResource)
-    val backgroundColor = if (isFocused) {
-        accentColor.copy(alpha = 0.16f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (grid) 0.42f else 0.46f)
-    }
     val tile = modifier
-        .clip(RoundedCornerShape(if (grid) 20.dp else 18.dp))
-        .background(backgroundColor)
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(18.dp))
+        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.46f))
         .semantics {
             contentDescription = resources.getString(
                 if (website.isPinned) R.string.dashboard_tile_description_pinned else R.string.dashboard_tile_description,
@@ -644,193 +645,127 @@ private fun WebsiteTile(
             onLongClickLabel = stringResource(R.string.dashboard_website_actions),
             role = Role.Button,
             onClick = onOpenWebsite,
-            onLongClick = onLongPress,
+            onLongClick = onShowActions,
         )
-        .padding(14.dp)
-    val metadataSummary = website.dashboardMetadataSummary(resources)
     if (grid) {
-        GridWebsiteTile(website, accentColor, metadataSummary, healthLabel, tile)
-    } else {
-        ListWebsiteTile(website, accentColor, metadataSummary, healthLabel, tile)
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ListWebsiteTile(
-    website: WebsiteListItem,
-    accentColor: Color,
-    metadataSummary: String?,
-    healthLabel: String,
-    modifier: Modifier,
-) {
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        WebsiteIcon(title = website.title, emoji = website.emojiIcon, iconUrl = website.preferredIconUrl, accentColor = accentColor)
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = tile.padding(start = 14.dp, top = 8.dp, end = 4.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    website.title,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (website.isPinned) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Icon(Icons.Rounded.PushPin, contentDescription = null, modifier = Modifier.size(14.dp), tint = accentColor)
-                }
+                WebsiteIcon(website, accentColor)
+                Spacer(modifier = Modifier.weight(1f))
+                TileActions(website, accentColor, onShowActions)
             }
-            Text(
-                website.domain,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            metadataSummary?.let { summary ->
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Spacer(modifier = Modifier.size(8.dp).background(healthStatusColor(website.healthStatus), CircleShape))
-                Text(healthLabel, style = MaterialTheme.typography.labelSmall)
-            }
-            if (website.tagNames.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    website.tagNames.take(3).forEach { tag ->
-                        MiniTagChip(tag = tag)
-                    }
-                }
-            }
+            WebsiteDetails(website, healthLabel, modifier = Modifier.padding(end = 10.dp))
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun GridWebsiteTile(
-    website: WebsiteListItem,
-    accentColor: Color,
-    metadataSummary: String?,
-    healthLabel: String,
-    modifier: Modifier,
-) {
-    Column(
-        modifier = modifier.animateContentSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    } else {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = tile.padding(start = 14.dp, top = 10.dp, end = 4.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            WebsiteIcon(title = website.title, emoji = website.emojiIcon, iconUrl = website.preferredIconUrl, accentColor = accentColor)
-            if (website.isPinned) {
-                Icon(Icons.Rounded.PushPin, contentDescription = null, modifier = Modifier.size(16.dp), tint = accentColor)
-            }
+            WebsiteIcon(website, accentColor)
+            WebsiteDetails(website, healthLabel, modifier = Modifier.weight(1f).padding(start = 12.dp))
+            TileActions(website, accentColor, onShowActions)
         }
+    }
+}
+
+@Composable
+private fun WebsiteDetails(website: WebsiteListItem, healthLabel: String, modifier: Modifier) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
-            text = website.title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
+            website.title,
+            modifier = spokenByTile,
+            fontWeight = FontWeight.Medium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = website.domain,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        SecondaryText(website.domain, modifier = spokenByTile)
+        website.dashboardMetadataSummary(LocalResources.current)?.let { SecondaryText(it, maxLines = 2) }
+        // A healthy or unchecked link needs no status line; the tile still announces it.
+        if (website.healthStatus.needsAttention) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Spacer(modifier = Modifier.size(8.dp).background(healthStatusColor(website.healthStatus), CircleShape))
+                Text(healthLabel, modifier = spokenByTile, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (website.tagNames.isNotEmpty()) SecondaryText(website.tagNames.joinToString(" \u00b7 "))
+    }
+}
+
+@Composable
+private fun TileActions(website: WebsiteListItem, accentColor: Color, onShowActions: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (website.isPinned) {
+            Icon(Icons.Rounded.PushPin, contentDescription = null, modifier = Modifier.size(16.dp), tint = accentColor)
+        }
+        MoreActionsButton(name = website.title, onClick = onShowActions)
+    }
+}
+
+@Composable
+private fun MoreActionsButton(name: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(
+            Icons.Rounded.MoreVert,
+            contentDescription = stringResource(R.string.dashboard_more_actions, name),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        metadataSummary?.let { summary ->
-            Text(
-                text = summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Spacer(modifier = Modifier.size(8.dp).background(healthStatusColor(website.healthStatus), CircleShape))
-            Text(
-                text = healthLabel,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (website.tagNames.isNotEmpty()) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                website.tagNames.take(2).forEach { tag ->
-                    MiniTagChip(tag = tag)
-                }
+    }
+}
+
+@Composable
+private fun SecondaryText(text: String, modifier: Modifier = Modifier, maxLines: Int = 1) {
+    Text(
+        text,
+        modifier = modifier,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun WebsiteIcon(website: WebsiteListItem, accentColor: Color) {
+    val iconUrl = website.preferredIconUrl
+    val emoji = website.emojiIcon
+    var failed by remember(iconUrl) { mutableStateOf(false) }
+    if (!iconUrl.isNullOrBlank() && !failed) {
+        AsyncImage(
+            model = iconUrl,
+            onError = { failed = true },
+            contentDescription = null,
+            modifier = Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface),
+            contentScale = ContentScale.Crop,
+        )
+    } else {
+        Box(
+            modifier = Modifier.size(42.dp).background(accentColor.copy(alpha = 0.2f), CircleShape).clearAndSetSemantics {},
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!emoji.isNullOrBlank()) {
+                Text(emoji)
+            } else {
+                Text(website.title.take(1).uppercase(LocalResources.current.configuration.locales[0]), fontWeight = FontWeight.Bold)
             }
         }
     }
 }
 
-@Composable
-private fun MiniTagChip(tag: String) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.52f),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                Icons.AutoMirrored.Rounded.Label,
-                contentDescription = stringResource(R.string.dashboard_tag),
-                modifier = Modifier.size(12.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = tag,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
+private fun Context.shareLink(website: WebsiteListItem) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_TEXT, website.normalizedUrl)
+        // Mail apps read the subject, the share sheet itself shows the title.
+        .putExtra(Intent.EXTRA_SUBJECT, website.title)
+        .putExtra(Intent.EXTRA_TITLE, website.title)
+    startActivity(Intent.createChooser(send, null))
 }
 
-@Composable
-private fun WebsiteIcon(title: String, emoji: String?, iconUrl: String?, accentColor: Color) {
-    var failed by remember(iconUrl) { mutableStateOf(false) }
-    when {
-        !iconUrl.isNullOrBlank() && !failed -> AsyncImage(
-            model = iconUrl,
-            onError = { failed = true },
-            contentDescription = stringResource(R.string.dashboard_website_icon, title),
-            modifier = Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface),
-            contentScale = ContentScale.Crop,
-        )
-        !emoji.isNullOrBlank() -> Box(
-            modifier = Modifier.size(42.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.2f)),
-            contentAlignment = Alignment.Center,
-        ) { Text(emoji) }
-        else -> Box(
-            modifier = Modifier.size(42.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.2f)),
-            contentAlignment = Alignment.Center,
-        ) { Text(title.take(1).uppercase(LocalResources.current.configuration.locales[0]), fontWeight = FontWeight.Bold) }
-    }
-}
+private fun Context.copyLink(website: WebsiteListItem) =
+    getSystemService(ClipboardManager::class.java)
+        .setPrimaryClip(ClipData.newPlainText(website.title, website.normalizedUrl))
 
 private fun String.toColorOr(fallback: Color): Color = runCatching { Color(this.toColorInt()) }.getOrDefault(fallback)

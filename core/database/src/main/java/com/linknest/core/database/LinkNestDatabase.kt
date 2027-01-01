@@ -34,7 +34,7 @@ import com.linknest.core.database.util.DatabaseConverters
         IntegrityEventEntity::class,
         RecentQueryEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)

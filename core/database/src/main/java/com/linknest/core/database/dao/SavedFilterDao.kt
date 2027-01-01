@@ -4,7 +4,6 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Update
 import com.linknest.core.database.entity.SavedFilterEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -21,9 +20,6 @@ interface SavedFilterDao {
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertSavedFilter(entity: SavedFilterEntity): Long
-
-    @Update
-    suspend fun updateSavedFilter(entity: SavedFilterEntity)
 
     @Query("DELETE FROM saved_filters WHERE id = :filterId")
     suspend fun deleteSavedFilter(filterId: Long)

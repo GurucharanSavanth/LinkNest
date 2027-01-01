@@ -1,5 +1,3 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -17,8 +15,8 @@ android {
         applicationId = "com.linknest.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 23
+        versionName = "23.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -59,16 +57,17 @@ android {
     }
 }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
-    }
+configurations.androidTestImplementation {
+    // The app under test already ships both; the accessibility checks must not ask for other versions.
+    exclude(group = "com.google.guava", module = "listenablefuture")
+    exclude(group = "androidx.fragment", module = "fragment")
 }
 
 dependencies {
     implementation(project(":core:action"))
     implementation(project(":core:data"))
     implementation(project(":core:model"))
+    implementation(project(":core:network"))
     implementation(project(":core:designsystem"))
     implementation(project(":feature:dashboard"))
     implementation(project(":feature:addedit"))
@@ -77,21 +76,21 @@ dependencies {
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
-    implementation(libs.androidx.appcompat)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons)
     implementation(libs.hilt.android)
-    implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.androidx.hilt.work)
     implementation(libs.androidx.work.runtime.ktx)
-    implementation(libs.coil.core)
     ksp(libs.hilt.compiler)
+
+    constraints {
+        // The UI-test libraries need this version, and tests resolve against the app's versions.
+        implementation(libs.androidx.concurrent.futures.ktx)
+    }
 
     testImplementation(libs.junit)
 
@@ -103,7 +102,6 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.compose.ui.test.junit4.accessibility)
 
-    debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(project(":core:database"))
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

@@ -9,6 +9,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -26,43 +27,48 @@ class UrlMetadataFetcher @Inject constructor(
             // SSRF guard: reject private/loopback/link-local targets BEFORE any network call,
             // and follow redirects manually so each hop is re-validated (Jsoup auto-redirect
             // would fetch a private host before we could check it).
-            val response = PublicWebClient.fetch(normalizedUrl.normalizedUrl, MAX_BODY_BYTES)
+            // The tags we need are near the start, so a page over the limit is cut, not rejected.
+            val response = PublicWebClient.fetch(
+                normalizedUrl.normalizedUrl,
+                MAX_BODY_BYTES,
+                truncate = true,
+                timeoutMillis = TIMEOUT_MILLIS,
+            )
             if (response.code !in 200..299) return@withContext generatedMetadata(normalizedUrl)
-            val document = Jsoup.parse(java.io.ByteArrayInputStream(response.bytes), null, response.url)
-            val finalUrl = response.url
-            val resolvedDomain = runCatching {
-                URI(finalUrl).host?.trim()?.let { host -> UrlSecurityPolicy.normalizeHost(host).first }?.removePrefix("www.")
-            }.getOrNull().orEmpty().ifBlank { normalizedUrl.domain }
-
-            val ogImageUrl = firstResolvedMetaContent(
-                document,
-                "meta[property=og:image],meta[property='og:image:url'],meta[name=twitter:image]",
-            )
-
-            val iconLink = findPreferredRelIcon(document)
-            val fallbackFavicon = runCatching { URI(finalUrl).resolve("/favicon.ico").toString() }.getOrNull()
-
-            val chosenSource = when {
-                !ogImageUrl.isNullOrBlank() -> IconSource.OG_IMAGE
-                iconLink != null -> iconLink.source
-                !fallbackFavicon.isNullOrBlank() -> IconSource.FAVICON_FALLBACK
-                else -> IconSource.GENERATED
-            }
-
-            MetadataResult(
-                title = document.ogTitleOrPageTitle(defaultTitle = resolvedDomain),
-                canonicalUrl = document.select("link[rel=canonical]").firstOrNull()?.absUrl("href")?.ifBlank { null },
-                finalUrl = finalUrl,
-                domain = resolvedDomain,
-                ogImageUrl = ogImageUrl,
-                faviconUrl = iconLink?.url ?: fallbackFavicon,
-                chosenIconSource = chosenSource,
-            )
+            // Null lets jsoup look for a byte order mark or meta tag, and then assume UTF-8.
+            val charset = response.contentType?.toMediaTypeOrNull()?.charset()?.name()
+            val document = Jsoup.parse(response.bytes.inputStream(), charset, response.url)
+            metadataFrom(document, response.url, normalizedUrl)
         } catch (cancellationException: CancellationException) {
             throw cancellationException
         } catch (_: Throwable) {
             generatedMetadata(normalizedUrl)
         }
+    }
+
+    internal fun metadataFrom(
+        document: Document,
+        finalUrl: String,
+        normalizedUrl: NormalizedUrl,
+    ): MetadataResult {
+        val iconLink = findPreferredRelIcon(document)
+        val fallbackFavicon = runCatching { URI(finalUrl).resolve("/favicon.ico").toString() }.getOrNull()
+
+        return MetadataResult(
+            title = document.ogTitleOrPageTitle(defaultTitle = normalizedUrl.domain),
+            canonicalUrl = document.select("link[rel=canonical]").firstOrNull()?.webLink("href"),
+            finalUrl = finalUrl,
+            // The saved address decides the domain; a shortener may redirect anywhere.
+            domain = normalizedUrl.domain,
+            ogImageUrl = document
+                .select("meta[property=og:image],meta[property='og:image:url'],meta[name=twitter:image]")
+                .firstOrNull()
+                ?.webLink("content"),
+            faviconUrl = iconLink?.url ?: fallbackFavicon,
+            // The social preview image is a wide banner, so it never outranks the site's own icon.
+            chosenIconSource = iconLink?.source
+                ?: if (fallbackFavicon.isNullOrBlank()) IconSource.GENERATED else IconSource.FAVICON_FALLBACK,
+        )
     }
 
     private fun generatedMetadata(normalizedUrl: NormalizedUrl): MetadataResult = MetadataResult(
@@ -75,43 +81,39 @@ class UrlMetadataFetcher @Inject constructor(
         chosenIconSource = IconSource.GENERATED,
     )
 
-    private fun Document.ogTitleOrPageTitle(defaultTitle: String): String {
-        val ogTitle = select("meta[property=og:title],meta[name=twitter:title]")
+    private fun Document.ogTitleOrPageTitle(defaultTitle: String): String =
+        select("meta[property=og:title],meta[name=twitter:title]")
             .firstOrNull()
             ?.attr("content")
             ?.trim()
             .orEmpty()
-        if (ogTitle.isNotBlank()) return ogTitle
-        val pageTitle = title().trim()
-        return if (pageTitle.isNotBlank()) pageTitle else defaultTitle
-    }
+            .ifBlank { title().trim() }
+            .ifBlank { defaultTitle }
+            .take(MAX_TITLE_LENGTH)
 
-    private fun firstResolvedMetaContent(
-        document: Document,
-        selector: String,
-    ): String? = document.select(selector)
-        .firstOrNull()
-        ?.absUrl("content")
-        ?.ifBlank { null }
+    /** Links from the page are stored with the bookmark, so keep only web links of a sane length. */
+    private fun Element.webLink(attribute: String): String? = absUrl(attribute)
+        .takeIf { it.startsWith("http", ignoreCase = true) && it.length <= MAX_LINK_LENGTH }
 
     private fun findPreferredRelIcon(document: Document): IconLink? {
         val candidates = document.select("link[rel]")
             .mapNotNull(::toIconLink)
 
-        val appleTouch = candidates.firstOrNull { it.source == IconSource.APPLE_TOUCH_ICON }
-        if (appleTouch != null) return appleTouch
-
-        return candidates.firstOrNull()
+        return candidates.firstOrNull { it.source == IconSource.APPLE_TOUCH_ICON }
+            ?: candidates.firstOrNull()
     }
 
     private fun toIconLink(element: Element): IconLink? {
         val rel = element.attr("rel").lowercase()
-        val href = element.absUrl("href").ifBlank { null } ?: return null
-        return when {
-            "apple-touch-icon" in rel -> IconLink(href, IconSource.APPLE_TOUCH_ICON)
-            rel.contains("icon") -> IconLink(href, IconSource.REL_ICON)
-            else -> null
+        // mask-icon is a one-colour SVG shape, and the app has no SVG decoder.
+        if ("icon" !in rel || "mask-icon" in rel) return null
+        val href = element.webLink("href") ?: return null
+        if (element.attr("type").contains("svg", ignoreCase = true) ||
+            href.substringBefore('?').endsWith(".svg", ignoreCase = true)
+        ) {
+            return null
         }
+        return IconLink(href, if ("apple-touch-icon" in rel) IconSource.APPLE_TOUCH_ICON else IconSource.REL_ICON)
     }
 
     private data class IconLink(
@@ -120,10 +122,9 @@ class UrlMetadataFetcher @Inject constructor(
     )
 
     private companion object {
-        const val TIMEOUT_MILLIS = 12_000
+        const val TIMEOUT_MILLIS = 8_000L
         const val MAX_BODY_BYTES = 2 * 1024 * 1024
-        const val MAX_REDIRECTS = 5
-        const val USER_AGENT =
-            "Mozilla/5.0 (Android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36 LinkNest/1.0"
+        const val MAX_TITLE_LENGTH = 300
+        const val MAX_LINK_LENGTH = 8192
     }
 }

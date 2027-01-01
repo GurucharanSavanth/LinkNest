@@ -1,5 +1,6 @@
 package com.linknest.core.data.usecase
 
+import com.linknest.core.network.DEVICE_SCHEMES
 import com.linknest.core.network.UrlNormalizer
 import com.linknest.core.network.model.NormalizedUrl
 import javax.inject.Inject
@@ -27,14 +28,17 @@ class HandleIncomingShareUseCase @Inject constructor(
         if (normalizedText.isBlank()) return null
 
         return URL_REGEX.findAll(normalizedText)
-            .map { match -> match.value.trimEnd('.', ',', ';', ')', ']', '}') }
-            .maxByOrNull(String::length)
+            .map { match -> match.value.trimEnd('.', ',', ';', ']', '}', '"', '\'') }
+            // A file name in the text can be longer than the link, so a real address wins.
+            .maxWithOrNull(compareBy<String>({ "://" in it }, { it.length }))
     }
 
     private companion object {
         const val MAX_SCAN_CHARS = 64 * 1024
+
+        // Parentheses belong to the address only in pairs, as in /wiki/Mercury_(planet).
         val URL_REGEX = Regex(
-            pattern = """(?i)\b((?:https?://|www\.)[^\s<>()]+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s<>()]*)?)""",
+            pattern = """(?i)\b((?:(?:https?|${DEVICE_SCHEMES.joinToString("|")})://|www\.)[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*){0,16}|(?:[a-z0-9-]{1,63}\.){1,20}[a-z]{2,}(?:/[^\s<>()]*(?:\([^\s<>()]*\)[^\s<>()]*){0,16})?)""",
         )
     }
 }

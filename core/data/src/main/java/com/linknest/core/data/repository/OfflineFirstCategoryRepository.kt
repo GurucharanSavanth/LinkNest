@@ -1,6 +1,7 @@
 package com.linknest.core.data.repository
 
 import androidx.room.withTransaction
+import com.linknest.core.common.coroutine.DefaultDispatcher
 import com.linknest.core.common.time.TimeProvider
 import com.linknest.core.data.mapper.asDashboardCategory
 import com.linknest.core.data.mapper.asSelectableCategory
@@ -10,24 +11,25 @@ import com.linknest.core.database.dao.CategoryDao
 import com.linknest.core.database.dao.IconCacheDao
 import com.linknest.core.database.dao.TagDao
 import com.linknest.core.database.entity.CategoryEntity
+import com.linknest.core.model.CategoryWidgetSnapshot
 import com.linknest.core.model.DashboardCategory
 import com.linknest.core.model.IconType
 import com.linknest.core.model.SelectableCategory
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 
 class OfflineFirstCategoryRepository @Inject constructor(
     private val database: LinkNestDatabase,
     private val categoryDao: CategoryDao,
-    private val websiteDao: com.linknest.core.database.dao.WebsiteDao,
     private val iconCacheDao: IconCacheDao,
     private val tagDao: TagDao,
     private val timeProvider: TimeProvider,
-    private val searchIndexRepository: SearchIndexRepository,
-    @param:com.linknest.core.common.coroutine.DefaultDispatcher private val defaultDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+    @param:DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
 ) : CategoryRepository {
     override fun observeArchivedCategories(): Flow<List<SelectableCategory>> =
         categoryDao.observeArchivedCategories().map { it.map(CategoryEntity::asSelectableCategory) }
@@ -42,44 +44,42 @@ class OfflineFirstCategoryRepository @Inject constructor(
             keySelector = { it.websiteId },
             valueTransform = { it.tagName },
         )
-        val duplicates = com.linknest.core.data.mapper.duplicateCounts(categories.flatMap { it.websites })
         categories.map { category ->
             category.asDashboardCategory(
                 iconCacheByWebsiteId = iconCacheByWebsiteId,
                 tagNamesByWebsiteId = tagNamesByWebsiteId,
-            ).let { mapped -> mapped.copy(websites = mapped.websites.map { it.copy(duplicateCount = duplicates[it.id] ?: 0) }) }
+            )
         }
     }.flowOn(defaultDispatcher)
 
     override fun observeSelectableCategories(): Flow<List<SelectableCategory>> =
-        categoryDao.observeCategories().map { categories ->
-            categories.map(CategoryEntity::asSelectableCategory)
-        }
+        categoryDao.observeCategories()
+            .onStart { seedDefaultCategoryIfEmpty() }
+            .map { categories -> categories.map(CategoryEntity::asSelectableCategory) }
 
     override suspend fun getCategoryById(categoryId: Long): SelectableCategory? =
         categoryDao.getCategoryById(categoryId)?.asSelectableCategory()
 
-    override suspend fun getAllCategories(): List<SelectableCategory> =
-        categoryDao.getActiveCategories().map(CategoryEntity::asSelectableCategory)
-
+    // One transaction: the dashboard and the add screen may both ask on a first launch.
     override suspend fun seedDefaultCategoryIfEmpty() {
-        if (categoryDao.countCategories() > 0) return
-
-        val now = timeProvider.now()
-        val categoryId = categoryDao.insertCategory(
-            CategoryEntity(
-                name = "Inbox",
-                colorHex = "#7C4DFF",
-                iconType = IconType.EMOJI,
-                iconValue = "\uD83D\uDCC1",
-                sortOrder = 0,
-                isCollapsed = false,
-                isArchived = false,
-                createdAt = now,
-                updatedAt = now,
-            ),
-        )
-        searchIndexRepository.indexCategory(categoryId)
+        database.withTransaction {
+            if (categoryDao.countCategories() == 0) {
+                val now = timeProvider.now()
+                categoryDao.insertCategory(
+                    CategoryEntity(
+                        name = "Inbox",
+                        colorHex = "#7C4DFF",
+                        iconType = IconType.EMOJI,
+                        iconValue = "\uD83D\uDCC1",
+                        sortOrder = 0,
+                        isCollapsed = false,
+                        isArchived = false,
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                )
+            }
+        }
     }
 
     override suspend fun toggleCollapsed(categoryId: Long) {
@@ -105,6 +105,16 @@ class OfflineFirstCategoryRepository @Inject constructor(
     override suspend fun upsertCategory(request: CategoryUpsertRequest): SelectableCategory {
         val normalizedName = request.name.trim()
         require(normalizedName.isNotBlank()) { "Category name is required." }
+        val clash = categoryDao.getCategoryByName(normalizedName)
+        if (clash != null && clash.id != request.categoryId) {
+            throw IllegalArgumentException(
+                if (clash.isArchived) {
+                    "An archived category named \"$normalizedName\" already exists. Restore it from Settings."
+                } else {
+                    "A category named \"$normalizedName\" already exists."
+                },
+            )
+        }
 
         val now = timeProvider.now()
         val categoryId = if (request.categoryId == null) {
@@ -133,8 +143,6 @@ class OfflineFirstCategoryRepository @Inject constructor(
             request.categoryId
         }
 
-        searchIndexRepository.indexCategory(categoryId)
-
         return categoryDao.getCategoryById(categoryId)?.asSelectableCategory()
             ?: error("Category could not be resolved after save.")
     }
@@ -145,24 +153,23 @@ class OfflineFirstCategoryRepository @Inject constructor(
             archived = archived,
             updatedAt = timeProvider.now(),
         )
-        if (archived) {
-            searchIndexRepository.removeCategory(categoryId)
-        } else {
-            searchIndexRepository.indexCategory(categoryId)
-        }
-        searchIndexRepository.reindexCategoryWebsites(categoryId)
     }
 
     override suspend fun deleteCategory(categoryId: Long) {
-        val deletedIds = database.withTransaction {
-            val ids = websiteDao.getWebsitesByCategory(categoryId).map { it.id }
+        database.withTransaction {
             // Clear icon_cache rows for this category's websites before the FK cascade removes the
             // websites themselves (icon_cache has no FK, so it would otherwise leave orphan rows).
             iconCacheDao.deleteByCategoryId(categoryId)
             categoryDao.deleteCategory(categoryId)
-            ids
         }
-        deletedIds.forEach { searchIndexRepository.removeWebsite(it) }
-        searchIndexRepository.removeCategory(categoryId)
+    }
+
+    override suspend fun getFirstCategoryLinks(limit: Int): CategoryWidgetSnapshot {
+        val category = categoryDao.getFirstCategoryWithLinks()
+        return CategoryWidgetSnapshot(
+            categoryId = category?.id,
+            categoryName = category?.name.orEmpty(),
+            links = category?.let { categoryDao.getCategoryLinks(it.id, limit) }.orEmpty(),
+        )
     }
 }

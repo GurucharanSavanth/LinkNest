@@ -7,20 +7,16 @@ import com.linknest.core.common.time.TimeProvider
 import com.linknest.core.data.repository.CategoryRepository
 import com.linknest.core.data.repository.DomainCategoryMappingRepository
 import com.linknest.core.data.repository.BackupRepository
-import com.linknest.core.data.repository.AppSearchBackedSearchIndexRepository
 import com.linknest.core.data.repository.OfflineFirstCategoryRepository
 import com.linknest.core.data.repository.OfflineFirstDomainCategoryMappingRepository
 import com.linknest.core.data.repository.OfflineFirstBackupRepository
-import com.linknest.core.data.repository.OfflineFirstIntegrityEventRepository
 import com.linknest.core.data.repository.OfflineFirstRecentQueryRepository
 import com.linknest.core.data.repository.OfflineFirstSavedFilterRepository
 import com.linknest.core.data.repository.OfflineFirstTagRepository
 import com.linknest.core.data.repository.OfflineFirstUserPreferencesRepository
 import com.linknest.core.data.repository.OfflineFirstWebsiteRepository
-import com.linknest.core.data.repository.IntegrityEventRepository
 import com.linknest.core.data.repository.RecentQueryRepository
 import com.linknest.core.data.repository.SavedFilterRepository
-import com.linknest.core.data.repository.SearchIndexRepository
 import com.linknest.core.data.repository.TagRepository
 import com.linknest.core.data.repository.UserPreferencesRepository
 import com.linknest.core.data.repository.WebsiteRepository
@@ -89,18 +85,6 @@ abstract class RepositoryModule {
     abstract fun bindRecentQueryRepository(
         repository: OfflineFirstRecentQueryRepository,
     ): RecentQueryRepository
-
-    @Binds
-    @Singleton
-    abstract fun bindSearchIndexRepository(
-        repository: AppSearchBackedSearchIndexRepository,
-    ): SearchIndexRepository
-
-    @Binds
-    @Singleton
-    abstract fun bindIntegrityEventRepository(
-        repository: OfflineFirstIntegrityEventRepository,
-    ): IntegrityEventRepository
 
     @Binds
     @Singleton

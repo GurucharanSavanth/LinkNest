@@ -13,8 +13,8 @@ import org.junit.runners.Parameterized
 @RunWith(Parameterized::class)
 class MigrationPreservationTest(private val version: Int) {
     companion object {
-        @JvmStatic @Parameterized.Parameters(name = "schema {0} to 6")
-        fun versions(): List<Array<Int>> = (1..6).map { arrayOf(it) }
+        @JvmStatic @Parameterized.Parameters(name = "schema {0} to 7")
+        fun versions(): List<Array<Int>> = (1..7).map { arrayOf(it) }
     }
 
     @get:Rule val helper = MigrationTestHelper(
@@ -48,16 +48,17 @@ class MigrationPreservationTest(private val version: Int) {
             if (version >= 2) execSQL("INSERT INTO domain_category_mapping VALUES ('example.com', 1, 3, 2)")
             close()
         }
-        helper.runMigrationsAndValidate(name, 6, true, *DatabaseMigrations.ALL).use { database ->
+        helper.runMigrationsAndValidate(name, 7, true, *DatabaseMigrations.ALL).use { database ->
             database.query("SELECT COUNT(*) FROM website_tag_cross_ref WHERE website_id=1 AND tag_id=1").use {
                 it.moveToFirst(); assertEquals(1, it.getInt(0))
             }
-            database.query("SELECT title, open_count, is_pinned, health_status, sort_order, note FROM website_entries WHERE id=1").use {
+            database.query("SELECT title, open_count, is_pinned, health_status, sort_order, note, health_check_claimed FROM website_entries WHERE id=1").use {
                 it.moveToFirst()
                 assertEquals("Example", it.getString(0)); assertEquals(7, it.getInt(1))
                 assertEquals(1, it.getInt(2)); assertEquals("OK", it.getString(3))
                 assertEquals(if (version == 1) 1 else 4, it.getInt(4))
                 assertEquals(if (version >= 3) "Personal note" else null, it.getString(5))
+                assertEquals(0, it.getInt(6))
             }
             database.query("SELECT COUNT(*) FROM icon_cache WHERE website_id=1").use {
                 it.moveToFirst(); assertEquals(1, it.getInt(0))

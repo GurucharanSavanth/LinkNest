@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
+import androidx.compose.ui.unit.dp
 import androidx.test.filters.SdkSuppress
 import org.junit.Rule
 import org.junit.Test
@@ -38,19 +39,13 @@ class AccessibilityFlowTest {
         } else {
             filters.performClick()
         }
-        val pinnedCollection = compose.onNodeWithContentDescription("Pinned collection")
-        val pinnedFlag = compose.onNodeWithText("Pinned")
-        pinnedCollection.assertHasClickAction().assertIsNotSelected()
-        pinnedFlag.assertHasClickAction().assertIsNotSelected()
-        pinnedFlag.performSemanticsAction(SemanticsActions.OnClick) { it() }
-        pinnedFlag.assertIsSelected()
-        pinnedCollection.assertIsNotSelected()
-        pinnedFlag.performSemanticsAction(SemanticsActions.OnClick) { it() }
-        pinnedFlag.assertIsNotSelected()
-        pinnedCollection.performSemanticsAction(SemanticsActions.OnClick) { it() }
-        pinnedCollection.assertIsSelected()
-        pinnedFlag.assertIsSelected().performSemanticsAction(SemanticsActions.OnClick) { it() }
-        pinnedCollection.assertIsNotSelected()
+        val pinned = compose.onNodeWithText("Pinned")
+        pinned.assertHasClickAction().assertIsNotSelected()
+        pinned.performSemanticsAction(SemanticsActions.OnClick) { it() }
+        pinned.assertIsSelected()
+        checkAccessibility()
+        pinned.performSemanticsAction(SemanticsActions.OnClick) { it() }
+        pinned.assertIsNotSelected()
         checkAccessibility()
         compose.onNodeWithContentDescription("Go back").performClick()
         compose.onNodeWithContentDescription("Settings").performClick()
@@ -60,38 +55,33 @@ class AccessibilityFlowTest {
             .assertIsToggleable()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
             .assert(hasText("Periodic health checks in background with network constraints."))
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Integrity Center"))
-        compose.onNodeWithText("Integrity Center").performClick()
-        checkAccessibility()
-        compose.onNodeWithContentDescription("Go back").performClick()
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Health Report"))
-        compose.onNodeWithText("Health Report").performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Library health"))
+        compose.onNodeWithText("Library health").performClick()
+        checkLibraryHealthTiles()
         checkAccessibility()
     }
 
-    private fun checkDashboardSemantics() {
-        val listMode = compose.onNodeWithContentDescription("List mode")
-        val gridMode = compose.onNodeWithContentDescription("Grid mode")
-        val initiallyGrid = gridMode.fetchSemanticsNode().config[SemanticsProperties.Selected]
-        listMode.performClick()
-        compose.waitUntil(timeoutMillis = 5_000) {
-            listMode.fetchSemanticsNode().config[SemanticsProperties.Selected]
-        }
-        listMode.assertIsSelected()
-        gridMode.assertIsNotSelected()
-        gridMode.performClick()
-        compose.waitUntil(timeoutMillis = 5_000) {
-            gridMode.fetchSemanticsNode().config[SemanticsProperties.Selected]
-        }
-        gridMode.assertIsSelected()
-        listMode.assertIsNotSelected()
-        checkAccessibility()
-        if (!initiallyGrid) {
-            listMode.performClick()
-            compose.waitUntil(timeoutMillis = 5_000) {
-                listMode.fetchSemanticsNode().config[SemanticsProperties.Selected]
+    /** Each count is a button that says what it counts; a count of zero is shown but cannot be opened. */
+    private fun checkLibraryHealthTiles() {
+        for (label in listOf("Broken", "Needs attention", "Duplicates", "Unsorted")) {
+            compose.waitUntil(timeoutMillis = 10_000) {
+                compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
             }
+            val tile = compose.onNodeWithText(label)
+            tile.assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                .assertHeightIsAtLeast(48.dp)
+            val spoken = tile.fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
+            if (spoken.startsWith("0 ")) tile.assertIsNotEnabled() else tile.assertIsEnabled()
         }
+    }
+
+    private fun checkDashboardSemantics() {
+        // One layout button, named after the mode it switches to, so exactly one of the two names exists.
+        val initiallyGrid = compose.onAllNodesWithContentDescription("List mode").fetchSemanticsNodes().isNotEmpty()
+        val (offered, opposite) = if (initiallyGrid) "List mode" to "Grid mode" else "Grid mode" to "List mode"
+        switchLayout(offered, opposite)
+        checkAccessibility()
+        switchLayout(opposite, offered)
 
         val inbox = compose.onNodeWithText("Inbox")
         val initialState = inbox.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
@@ -114,6 +104,14 @@ class AccessibilityFlowTest {
         dismissSheet()
         compose.onNodeWithText("Rename or recolor").assertDoesNotExist()
         inbox.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, initialState))
+    }
+
+    private fun switchLayout(offered: String, opposite: String) {
+        compose.onNodeWithContentDescription(offered).assertHasClickAction().performClick()
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithContentDescription(opposite).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription(offered).assertDoesNotExist()
     }
 
     private fun dismissSheet() {

@@ -1,10 +1,15 @@
 package com.linknest.core.network
 
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -13,9 +18,6 @@ import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import java.io.IOException
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 data class PublicWebResponse(val url: String, val code: Int, val contentType: String?, val bytes: ByteArray)
 
@@ -31,18 +33,32 @@ object PublicWebClient {
             }
         })
         .followRedirects(false).followSslRedirects(false)
-        .callTimeout(12, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    suspend fun fetch(url: String, maxBytes: Int, method: String = "GET", redirects: Boolean = true): PublicWebResponse = withContext(Dispatchers.IO) {
+    /**
+     * Follows up to five redirects by hand so that every hop passes the public-target guard.
+     * [timeoutMillis] is one deadline for all hops, headers and body together. A body longer than
+     * [maxBytes] fails, or is cut off there when [truncate] is true.
+     */
+    suspend fun fetch(
+        url: String,
+        maxBytes: Int,
+        method: String = "GET",
+        truncate: Boolean = false,
+        timeoutMillis: Long = 12_000L,
+    ): PublicWebResponse = withContext(Dispatchers.IO) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         var current = url
         repeat(6) {
+            // network_security_config blocks cleartext, so the https version is the only one that can load.
+            if (current.startsWith("http:", ignoreCase = true)) current = "https:" + current.substring(5)
             UrlSecurityPolicy.requirePublicWebTarget(current)
             val request = Request.Builder().url(current).method(method, null)
                 .header("User-Agent", "LinkNest/0.1").build()
             val response = suspendCancellableCoroutine<Response> { continuation ->
                 val call = client.newCall(request)
+                call.timeout().timeout((deadline - System.nanoTime()).coerceAtLeast(1), TimeUnit.NANOSECONDS)
                 continuation.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
@@ -54,26 +70,35 @@ object PublicWebClient {
                 })
             }
             response.use { value ->
-                if (redirects && value.code in 300..399) {
-                    current = value.header("Location")?.let { value.request.url.resolve(it)?.toString() }
+                if (value.code in 300..399) {
+                    current = value.header("Location")?.let { value.request.url.resolve(it)?.toUri()?.toString() }
                         ?: error("Redirect destination is missing.")
                 } else {
-                    val bytes = value.body.byteStream().use { stream ->
-                        val output = java.io.ByteArrayOutputStream()
-                        val buffer = ByteArray(8192)
-                        while (output.size() <= maxBytes && maxBytes > 0) {
-                            currentCoroutineContext().ensureActive()
-                            val count = stream.read(buffer, 0, minOf(buffer.size, maxBytes - output.size() + 1))
-                            if (count < 0) break
-                            require(count <= maxBytes - output.size()) { "Response exceeds size limit." }
-                            output.write(buffer, 0, count)
-                        }
-                        output.toByteArray()
-                    }
+                    val bytes = value.body.byteStream().use { it.readUpTo(maxBytes, truncate) }
                     return@withContext PublicWebResponse(value.request.url.toString(), value.code, value.header("Content-Type"), bytes)
                 }
             }
         }
         error("Too many redirects.")
     }
+}
+
+/** Reads at most [maxBytes]; zero reads nothing. A longer stream fails unless [truncate] is true. */
+internal suspend fun InputStream.readUpTo(maxBytes: Int, truncate: Boolean): ByteArray {
+    val output = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (maxBytes > 0) {
+        currentCoroutineContext().ensureActive()
+        val room = maxBytes - output.size()
+        // One byte more than fits tells a body of exactly maxBytes from a longer one.
+        val count = read(buffer, 0, minOf(buffer.size, room + 1))
+        if (count < 0) break
+        if (count > room) {
+            require(truncate) { "Response exceeds size limit." }
+            output.write(buffer, 0, room)
+            break
+        }
+        output.write(buffer, 0, count)
+    }
+    return output.toByteArray()
 }

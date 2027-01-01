@@ -1,338 +1,166 @@
 package com.linknest.core.action.pipeline
 
-import com.linknest.core.action.ActionIssue
-import com.linknest.core.action.ActionResult
-import com.linknest.core.action.action.DuplicateCheckAction
-import com.linknest.core.action.action.FetchMetadataAction
-import com.linknest.core.action.action.NormalizeUrlAction
-import com.linknest.core.action.action.PersistWebsiteAction
-import com.linknest.core.action.action.SmartCaptureAction
-import com.linknest.core.action.action.SuggestCategoryAction
-import com.linknest.core.action.action.UpdateDomainMappingAction
-import com.linknest.core.action.action.ValidateUrlAction
 import com.linknest.core.action.model.AddWebsitePipelineInput
 import com.linknest.core.action.model.AddWebsitePipelineOutput
-import com.linknest.core.action.model.DuplicateCheckInput
-import com.linknest.core.action.model.IconResolutionInput
-import com.linknest.core.action.model.IconResolutionOutput
-import com.linknest.core.action.model.SmartCaptureInput
-import com.linknest.core.action.model.SuggestCategoryInput
-import com.linknest.core.action.model.UpdateDomainMappingInput
+import com.linknest.core.action.model.keepPersonalFieldsOf
 import com.linknest.core.data.mapper.asPreview
 import com.linknest.core.data.model.PersistWebsiteRequest
+import com.linknest.core.data.model.fillMissing
 import com.linknest.core.data.model.mergeMetadataInto
+import com.linknest.core.data.repository.DomainCategoryMappingRepository
+import com.linknest.core.data.repository.TagRepository
 import com.linknest.core.data.repository.WebsiteRepository
-import com.linknest.core.data.usecase.EnsureTagsUseCase
-import com.linknest.core.model.AddWebsitePhase
+import com.linknest.core.data.storage.IconStorageManager
 import com.linknest.core.model.DuplicateDecision
 import com.linknest.core.model.HealthStatus
 import com.linknest.core.model.IconSource
 import com.linknest.core.model.MetadataPreview
-import com.linknest.core.model.SmartCaptureResult
+import com.linknest.core.network.DEVICE_SCHEMES
+import com.linknest.core.network.UrlMetadataFetcher
+import com.linknest.core.network.UrlNormalizer
 import com.linknest.core.network.model.MetadataResult
+import com.linknest.core.network.model.NormalizedUrl
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 
 class AddWebsitePipeline @Inject constructor(
-    private val normalizeUrlAction: NormalizeUrlAction,
-    private val validateUrlAction: ValidateUrlAction,
-    private val fetchMetadataAction: FetchMetadataAction,
-    private val suggestCategoryAction: SuggestCategoryAction,
-    private val smartCaptureAction: SmartCaptureAction,
-    private val duplicateCheckAction: DuplicateCheckAction,
-    private val iconResolutionPipeline: IconResolutionPipeline,
-    private val persistWebsiteAction: PersistWebsiteAction,
-    private val updateDomainMappingAction: UpdateDomainMappingAction,
-    private val ensureTagsUseCase: EnsureTagsUseCase,
+    private val urlNormalizer: UrlNormalizer,
+    private val metadataFetcher: UrlMetadataFetcher,
+    private val iconStorageManager: IconStorageManager,
     private val websiteRepository: WebsiteRepository,
+    private val tagRepository: TagRepository,
+    private val mappingRepository: DomainCategoryMappingRepository,
 ) {
-    suspend operator fun invoke(
-        input: AddWebsitePipelineInput,
-        onPhaseChanged: (AddWebsitePhase) -> Unit = {},
-    ): ActionResult<AddWebsitePipelineOutput> {
-        if (input.duplicateDecision == DuplicateDecision.CANCEL_SAVE) {
-            return ActionResult.Failure(
-                issue = ActionIssue(
-                    code = "SAVE_CANCELLED",
-                    message = "Save cancelled.",
-                ),
-            )
-        }
-
-        val issues = mutableListOf<ActionIssue>()
+    /** Throws with a user-readable message, leaving every saved link unchanged, when this one cannot be saved. */
+    suspend operator fun invoke(input: AddWebsitePipelineInput): AddWebsitePipelineOutput {
         val isEditMode = input.existingWebsiteId != null
-
-        onPhaseChanged(AddWebsitePhase.SECURING_URL)
-        val normalized = when (val result = normalizeUrlAction(input.rawUrl)) {
-            is ActionResult.Success -> result.value
-            is ActionResult.PartialSuccess -> result.value
-            is ActionResult.Failure -> return result
+        val normalized = urlNormalizer.normalize(input.rawUrl).getOrElse { cause ->
+            throw IllegalArgumentException(cause.message ?: "Unable to normalize URL.", cause)
         }
+        val metadata = metadataFor(input, normalized)
+        val categoryId = requireNotNull(
+            input.selectedCategoryId
+                ?: mappingRepository.suggestCategory(normalized.domain, contextHint = metadata.title)?.categoryId,
+        ) { "Select or accept a category before saving." }
+        val title = input.title?.takeIf(String::isNotBlank) ?: metadata.title
+            .replace(Regex("\\s*[|\\-•]\\s*${Regex.escape(normalized.domain)}\$"), "")
+            .trim()
+            .ifBlank { metadata.title }
+            .ifBlank { normalized.domain }
 
-        when (val validation = validateUrlAction(normalized)) {
-            is ActionResult.Failure -> return validation
-            is ActionResult.PartialSuccess -> issues += validation.issues
-            is ActionResult.Success -> Unit
-        }
-
-        onPhaseChanged(AddWebsitePhase.INSPECTING_WEBSITE)
-        val metadata = input.preview
-            ?.takeIf { preview -> preview.normalizedUrl == normalized.normalizedUrl }
-            ?.toMetadataResult()
-            ?: when (val result = fetchMetadataAction(normalized)) {
-                is ActionResult.Success -> result.value
-                is ActionResult.PartialSuccess -> {
-                    issues += result.issues
-                    result.value
-                }
-                is ActionResult.Failure -> {
-                    issues += result.issue
-                    MetadataResult(
-                        title = normalized.domain,
-                        canonicalUrl = null,
-                        finalUrl = normalized.normalizedUrl,
-                        domain = normalized.domain,
-                        ogImageUrl = null,
-                        faviconUrl = null,
-                        chosenIconSource = IconSource.GENERATED,
-                    )
-                }
-            }
-
-        onPhaseChanged(AddWebsitePhase.SUGGESTING_CATEGORY)
-        val suggestion = when (val result = suggestCategoryAction(
-            SuggestCategoryInput(
-                domain = normalized.domain,
-                contextHint = metadata.title,
-            ),
-        )) {
-            is ActionResult.Success -> result.value
-            is ActionResult.PartialSuccess -> {
-                issues += result.issues
-                result.value
-            }
-            is ActionResult.Failure -> {
-                issues += result.issue
-                null
-            }
-        }
-
-        val preview = metadata.asPreview(normalized.normalizedUrl).copy(suggestedCategory = suggestion)
-
-        onPhaseChanged(AddWebsitePhase.RUNNING_SMART_CAPTURE)
-        val smartCapture = when (val result = smartCaptureAction(
-            SmartCaptureInput(
-                normalizedUrl = normalized,
-                preview = preview,
-                suggestedCategory = suggestion,
-            ),
-        )) {
-            is ActionResult.Success -> result.value
-            is ActionResult.PartialSuccess -> {
-                issues += result.issues
-                result.value
-            }
-            is ActionResult.Failure -> {
-                issues += result.issue
-                SmartCaptureResult(suggestedCategory = suggestion)
-            }
-        }
-
-        val categoryId = input.selectedCategoryId ?: smartCapture.suggestedCategory?.categoryId ?: suggestion?.categoryId
-        if (categoryId == null) {
-            return ActionResult.Failure(
-                issue = ActionIssue(
-                    code = "CATEGORY_REQUIRED",
-                    message = "Select or accept a category before saving.",
-                ),
-            )
-        }
-
-        onPhaseChanged(AddWebsitePhase.REVIEWING_DUPLICATES)
-        val duplicateCheck = when (val result = duplicateCheckAction(
-            DuplicateCheckInput(
-                normalizedUrl = normalized.normalizedUrl,
-                finalUrl = metadata.finalUrl,
-                domain = normalized.domain,
-                title = smartCapture.cleanedTitle ?: metadata.title,
-                excludeWebsiteId = input.existingWebsiteId,
-            ),
-        )) {
-            is ActionResult.Success -> result.value
-            is ActionResult.PartialSuccess -> {
-                issues += result.issues
-                result.value
-            }
-            is ActionResult.Failure -> {
-                issues += result.issue
-                null
-            }
-        }
-
-        if (!isEditMode && duplicateCheck?.hasDuplicates == true && input.duplicateDecision == null) {
-            val output = AddWebsitePipelineOutput(
-                websiteId = null,
-                categoryId = categoryId,
-                normalizedUrl = normalized.normalizedUrl,
-                metadataPreview = preview,
-                categorySuggestion = suggestion,
-                smartCapture = smartCapture,
-                duplicateCheck = duplicateCheck,
-                cachedIconUri = null,
-                requiresDuplicateDecision = true,
-                wasPersisted = false,
-            )
-            val duplicateIssue = ActionIssue(
-                code = "DUPLICATE_DECISION_REQUIRED",
-                message = "A similar website is already saved. Choose how to proceed.",
-            )
-            return ActionResult.PartialSuccess(output, issues + duplicateIssue)
-        }
-
-        val resolvedExistingWebsiteId = if (isEditMode) {
-            input.existingWebsiteId
+        val duplicateCheck = if (isEditMode) {
+            null
         } else {
-            when (input.duplicateDecision) {
-                DuplicateDecision.REPLACE_EXISTING,
-                DuplicateDecision.MERGE_METADATA,
-                DuplicateDecision.MOVE_EXISTING,
-                -> duplicateCheck?.primaryMatch?.websiteId
-                else -> null
-            }
-        }
-
-        if (!isEditMode && input.duplicateDecision in setOf(DuplicateDecision.MOVE_EXISTING, DuplicateDecision.MERGE_METADATA, DuplicateDecision.REPLACE_EXISTING) && resolvedExistingWebsiteId == null) {
-            return ActionResult.Failure(ActionIssue("DUPLICATE_MISSING", "The original website no longer exists. Review duplicates again."))
-        }
-        val existingWebsite = resolvedExistingWebsiteId?.let { websiteRepository.getWebsiteById(it) }
-        if (input.duplicateDecision == DuplicateDecision.MOVE_EXISTING) {
-            val existing = existingWebsite ?: return ActionResult.Failure(
-                ActionIssue(code = "DUPLICATE_MISSING", message = "The original website no longer exists."),
-            )
-            return com.linknest.core.action.actionResult("MOVE_FAILED", "Unable to move website.") {
-                websiteRepository.moveWebsiteToCategory(existing.id, categoryId)
-                AddWebsitePipelineOutput(existing.id, categoryId, existing.normalizedUrl, preview,
-                    suggestion, smartCapture, duplicateCheck, existing.cachedIconUri, false, true)
-            }
-        }
-        if (resolvedExistingWebsiteId != null && existingWebsite == null) {
-            return ActionResult.Failure(ActionIssue("WEBSITE_MISSING", "The original website no longer exists."))
-        }
-        val mergeTarget = existingWebsite.takeIf { input.duplicateDecision == DuplicateDecision.MERGE_METADATA }
-
-        val persistedCategoryId = mergeTarget?.categoryId ?: categoryId
-        val persistedDomain = mergeTarget?.domain ?: normalized.domain
-
-        onPhaseChanged(AddWebsitePhase.RESOLVING_ICON)
-        val iconResolution = when (val result = iconResolutionPipeline(
-            IconResolutionInput(
-                customIconUri = input.customIconUri,
-                emojiIcon = input.emojiIcon,
-                ogImageUrl = metadata.ogImageUrl,
-                faviconUrl = metadata.faviconUrl,
-                preferredSource = metadata.chosenIconSource,
-                fetchedAt = System.currentTimeMillis(),
-            ),
-        )) {
-            is ActionResult.Success -> result.value
-            is ActionResult.PartialSuccess -> {
-                issues += result.issues
-                result.value
-            }
-            is ActionResult.Failure -> {
-                issues += result.issue
-                IconResolutionOutput(
-                    chosenIconSource = IconSource.GENERATED,
-                    sourceUrl = null,
-                    persistedIconCache = null,
-                )
-            }
-        }
-
-        val resolvedTags = ensureTagsUseCase((mergeTarget?.tagNames.orEmpty() + input.tagNames + smartCapture.suggestedTags).distinct())
-        val now = System.currentTimeMillis()
-        val nextSortOrder = existingWebsite
-            ?.let { existing ->
-                if (existing.categoryId == categoryId) existing.sortOrder else null
-            }
-            ?: websiteRepository.getNextSortOrder(categoryId)
-        val healthStatus = when {
-            !smartCapture.loginRequiredHint.isNullOrBlank() -> HealthStatus.LOGIN_REQUIRED
-            metadata.finalUrl != normalized.normalizedUrl -> HealthStatus.REDIRECTED
-            metadata.ogImageUrl == null && metadata.faviconUrl == null -> HealthStatus.UNKNOWN
-            else -> HealthStatus.OK
-        }
-
-        onPhaseChanged(AddWebsitePhase.SAVING)
-        val persistResult = persistWebsiteAction(
-            PersistWebsiteRequest(
-                existingWebsiteId = resolvedExistingWebsiteId,
-                categoryId = categoryId,
-                title = (smartCapture.cleanedTitle ?: metadata.title).ifBlank { normalized.domain },
-                canonicalUrl = metadata.canonicalUrl,
-                finalUrl = metadata.finalUrl,
+            websiteRepository.findDuplicates(
                 normalizedUrl = normalized.normalizedUrl,
+                finalUrl = metadata.finalUrl,
                 domain = normalized.domain,
-                ogImageUrl = metadata.ogImageUrl,
-                faviconUrl = metadata.faviconUrl,
-                chosenIconSource = iconResolution.chosenIconSource,
-                customIconUri = input.customIconUri,
-                emojiIcon = input.emojiIcon,
-                tileSizeDp = input.tileSizeDp,
-                sortOrder = nextSortOrder,
-                isPinned = input.isPinned,
-                healthStatus = healthStatus,
-                note = input.note,
-                reasonSaved = input.reasonSaved,
-                priority = input.priority,
-                followUpStatus = input.followUpStatus,
-                revisitAt = input.revisitAt,
-                sourceLabel = input.sourceLabel,
-                customLabel = input.customLabel,
-                createdAt = now,
-                updatedAt = now,
-                lastCheckedAt = now,
-                tagIds = resolvedTags.map { it.id },
-                iconCache = iconResolution.persistedIconCache,
-            ).let { request -> mergeTarget?.let(request::mergeMetadataInto) ?: request },
-        )
-        val websiteId = when (persistResult) {
-            is ActionResult.Success -> persistResult.value
-            is ActionResult.PartialSuccess -> {
-                issues += persistResult.issues
-                persistResult.value
-            }
-            is ActionResult.Failure -> return persistResult
+                // A bare domain is only a placeholder title, so it must not match other links of the site.
+                title = title.takeUnless { it.equals(normalized.domain, ignoreCase = true) }.orEmpty(),
+            )
         }
-
-        when (val mappingResult = updateDomainMappingAction(
-            UpdateDomainMappingInput(
-                domain = persistedDomain,
-                categoryId = persistedCategoryId,
-            ),
-        )) {
-            is ActionResult.Failure -> issues += mappingResult.issue
-            is ActionResult.PartialSuccess -> issues += mappingResult.issues
-            is ActionResult.Success -> Unit
-        }
-
-        onPhaseChanged(AddWebsitePhase.SUCCESS)
         val output = AddWebsitePipelineOutput(
-            websiteId = websiteId,
-            categoryId = persistedCategoryId,
-            normalizedUrl = mergeTarget?.normalizedUrl ?: normalized.normalizedUrl,
-            metadataPreview = preview,
-            categorySuggestion = suggestion,
-            smartCapture = smartCapture,
+            websiteId = null,
+            metadataPreview = metadata.asPreview(normalized.normalizedUrl),
             duplicateCheck = duplicateCheck,
-            cachedIconUri = iconResolution.persistedIconCache?.localUri,
-            requiresDuplicateDecision = false,
-            wasPersisted = true,
+            requiresDuplicateDecision = duplicateCheck?.hasDuplicates == true && input.duplicateDecision == null,
+            warnings = normalized.warnings(),
         )
-        return if (issues.isEmpty()) {
-            ActionResult.Success(output)
-        } else {
-            ActionResult.PartialSuccess(output, issues)
+        if (output.requiresDuplicateDecision) return output
+
+        val existingId = input.existingWebsiteId ?: when (input.duplicateDecision) {
+            null, DuplicateDecision.KEEP_BOTH -> null
+            DuplicateDecision.CANCEL_SAVE -> error("Save cancelled.")
+            DuplicateDecision.REPLACE_EXISTING,
+            DuplicateDecision.MERGE_METADATA,
+            DuplicateDecision.MOVE_EXISTING,
+            -> checkNotNull(duplicateCheck?.primaryMatch?.websiteId) {
+                "The original website no longer exists. Review duplicates again."
+            }
         }
+        val existing = existingId?.let { id ->
+            checkNotNull(websiteRepository.getWebsiteById(id)) { "The original website no longer exists." }
+        }
+        // Ids survive a restore, so after one the same id can belong to another link.
+        check(!isEditMode || input.preview == null || existing?.normalizedUrl == input.preview.normalizedUrl) {
+            "This link changed since you opened it. Open it again."
+        }
+        if (existing != null && input.duplicateDecision == DuplicateDecision.MOVE_EXISTING) {
+            websiteRepository.moveWebsiteToCategory(existing.id, categoryId)
+            return output.copy(websiteId = existing.id)
+        }
+
+        // A page that could not be read must not replace what the saved link already knows.
+        val known = existing?.takeIf { !isEditMode && metadata.chosenIconSource == IconSource.GENERATED }
+        // An edit saves exactly what the form shows, so that a value can be cleared.
+        val fields = if (isEditMode || existing == null) input else input.keepPersonalFieldsOf(existing)
+        val now = System.currentTimeMillis()
+        val keptIcon = existing?.takeIf { saved ->
+            when (saved.chosenIconSource) {
+                IconSource.CUSTOM -> fields.customIconUri != null
+                IconSource.EMOJI -> fields.emojiIcon != null
+                // Older versions chose the share banner; the next edit swaps it for the site's own icon.
+                // If that download fails, addWebsite leaves the cached banner in place.
+                IconSource.OG_IMAGE -> false
+                else -> isEditMode && saved.normalizedUrl == normalized.normalizedUrl &&
+                    saved.cachedIconUri?.endsWith(".svg") == false
+            }
+        }
+        val (iconSource, iconCache) = keptIcon?.let { it.chosenIconSource to null }
+            ?: iconStorageManager.resolveIcon(metadata, fetchedAt = now)
+
+        val mergeTarget = existing.takeIf { input.duplicateDecision == DuplicateDecision.MERGE_METADATA }
+        val request = PersistWebsiteRequest(
+            existingWebsiteId = existing?.id,
+            categoryId = categoryId,
+            title = if (input.title.isNullOrBlank()) known?.title ?: title else title,
+            canonicalUrl = metadata.canonicalUrl ?: known?.canonicalUrl,
+            finalUrl = metadata.finalUrl,
+            normalizedUrl = normalized.normalizedUrl,
+            domain = normalized.domain,
+            ogImageUrl = metadata.ogImageUrl ?: known?.ogImageUrl,
+            faviconUrl = metadata.faviconUrl ?: known?.faviconUrl,
+            chosenIconSource = iconSource,
+            customIconUri = fields.customIconUri,
+            emojiIcon = fields.emojiIcon,
+            tileSizeDp = fields.tileSizeDp,
+            sortOrder = existing?.takeIf { it.categoryId == categoryId }?.sortOrder
+                ?: websiteRepository.getNextSortOrder(categoryId),
+            isPinned = fields.isPinned,
+            // Only a probe sets health; addWebsite keeps the last result while the URL stays the same.
+            healthStatus = HealthStatus.UNKNOWN,
+            lastCheckedAt = null,
+            note = fields.note,
+            reasonSaved = fields.reasonSaved,
+            priority = fields.priority,
+            followUpStatus = fields.followUpStatus,
+            revisitAt = fields.revisitAt,
+            sourceLabel = fields.sourceLabel,
+            customLabel = fields.customLabel,
+            createdAt = now,
+            updatedAt = now,
+            tagIds = tagRepository.ensureTags(fields.tagNames).map { it.id },
+            iconCache = iconCache,
+        ).let { captured -> mergeTarget?.let(captured::mergeMetadataInto) ?: captured }
+        val websiteId = websiteRepository.addWebsite(request)
+
+        try {
+            mappingRepository.recordUsage(domain = request.domain, categoryId = request.categoryId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The link is saved; losing one category hint must not report a failed save.
+        }
+        return output.copy(websiteId = websiteId)
+    }
+
+    private suspend fun metadataFor(input: AddWebsitePipelineInput, normalized: NormalizedUrl): MetadataResult {
+        val saved = input.preview?.takeIf { it.normalizedUrl == normalized.normalizedUrl }?.toMetadataResult()
+        // A page that loaded always has at least a fallback favicon. Without one the link was saved
+        // offline, so editing it tries again.
+        if (saved != null && (input.existingWebsiteId == null || saved.faviconUrl != null)) return saved
+        val fresh = metadataFetcher.fetch(normalized)
+        return if (saved == null) fresh else fresh.fillMissing(saved)
     }
 
     private fun MetadataPreview.toMetadataResult(): MetadataResult = MetadataResult(
@@ -344,4 +172,20 @@ class AddWebsitePipeline @Inject constructor(
         faviconUrl = faviconUrl,
         chosenIconSource = chosenIconSource,
     )
+
+    private fun NormalizedUrl.warnings(): List<String> = buildList {
+        if (normalizedUrl.length > WARNING_URL_LENGTH) add("URL is unusually long and may not work in every app.")
+        if (wasInsecureSchemeUpgraded) add("Insecure HTTP input was upgraded to HTTPS.")
+        if (isInternationalizedHost) add("Internationalized domain was normalized to a punycode-safe host.")
+        val scheme = normalizedUrl.substringBefore(':').lowercase()
+        if (scheme in DEVICE_SCHEMES) {
+            add("Saved. It opens in an app that supports ${scheme.uppercase()}. LinkNest does not read its title or check its health.")
+        } else if (hasUnsupportedScheme) {
+            add("This link is saved, but LinkNest cannot open it, fetch its title or check its health, because it is not a web address.")
+        }
+    }
+
+    private companion object {
+        const val WARNING_URL_LENGTH = 2048
+    }
 }

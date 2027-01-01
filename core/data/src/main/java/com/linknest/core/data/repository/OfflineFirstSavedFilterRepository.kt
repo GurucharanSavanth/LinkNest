@@ -17,13 +17,9 @@ import org.json.JSONObject
 class OfflineFirstSavedFilterRepository @Inject constructor(
     private val savedFilterDao: SavedFilterDao,
     private val timeProvider: TimeProvider,
-    private val searchIndexRepository: SearchIndexRepository,
 ) : SavedFilterRepository {
     override fun observeSavedFilters(): Flow<List<SavedFilter>> =
         savedFilterDao.observeSavedFilters().map { entities -> entities.map { entity -> entity.asModel() } }
-
-    override suspend fun getSavedFilters(): List<SavedFilter> =
-        savedFilterDao.getSavedFilters().map { entity -> entity.asModel() }
 
     override suspend fun saveFilter(
         name: String,
@@ -32,6 +28,9 @@ class OfflineFirstSavedFilterRepository @Inject constructor(
         val now = timeProvider.now()
         val normalizedName = name.trim()
         require(normalizedName.isNotBlank()) { "Filter name is required." }
+        require(savedFilterDao.getSavedFilters().none { it.name == normalizedName }) {
+            "A saved search named \"$normalizedName\" already exists."
+        }
         val entity = SavedFilterEntity(
             name = normalizedName,
             specJson = encodeSpec(spec),
@@ -39,14 +38,12 @@ class OfflineFirstSavedFilterRepository @Inject constructor(
             updatedAt = now,
         )
         val id = savedFilterDao.insertSavedFilter(entity)
-        searchIndexRepository.indexSavedFilter(id)
         return savedFilterDao.getSavedFilterById(id)?.asModel()
             ?: error("Saved filter could not be resolved after save.")
     }
 
     override suspend fun deleteSavedFilter(filterId: Long) {
         savedFilterDao.deleteSavedFilter(filterId)
-        searchIndexRepository.removeSavedFilter(filterId)
     }
 
     private fun SavedFilterEntity.asModel(): SavedFilter = SavedFilter(
@@ -56,43 +53,46 @@ class OfflineFirstSavedFilterRepository @Inject constructor(
         createdAt = createdAt,
         updatedAt = updatedAt,
     )
+}
 
-    private fun encodeSpec(spec: SavedFilterSpec): String = JSONObject().apply {
-        put("query", spec.query)
-        put("categoryIds", JSONArray(spec.categoryIds))
-        put("tagNames", JSONArray(spec.tagNames))
-        put("healthStatuses", JSONArray(spec.healthStatuses.map(HealthStatus::name)))
-        put("pinnedOnly", spec.pinnedOnly)
-        put("recentOnly", spec.recentOnly)
-        put("followUpStatuses", JSONArray(spec.followUpStatuses.map(FollowUpStatus::name)))
-        put("priorities", JSONArray(spec.priorities.map(WebsitePriority::name)))
-        put("duplicatesOnly", spec.duplicatesOnly)
-        put("includeNeedsAttention", spec.includeNeedsAttention)
-    }.toString()
+/** The stored form of a saved search; backups carry the same JSON, so its keys must not change. */
+fun encodeSpec(spec: SavedFilterSpec): String = JSONObject().apply {
+    put("query", spec.query)
+    put("categoryIds", JSONArray(spec.categoryIds))
+    put("tagNames", JSONArray(spec.tagNames))
+    put("healthStatuses", JSONArray(spec.healthStatuses.map(HealthStatus::name)))
+    put("pinnedOnly", spec.pinnedOnly)
+    put("recentOnly", spec.recentOnly)
+    put("followUpStatuses", JSONArray(spec.followUpStatuses.map(FollowUpStatus::name)))
+    put("priorities", JSONArray(spec.priorities.map(WebsitePriority::name)))
+    put("duplicatesOnly", spec.duplicatesOnly)
+    put("includeNeedsAttention", spec.includeNeedsAttention)
+    put("unsortedOnly", spec.unsortedOnly)
+}.toString()
 
-    private fun decodeSpec(specJson: String): SavedFilterSpec {
-        val root = JSONObject(specJson)
-        return SavedFilterSpec(
-            query = root.optString("query"),
-            categoryIds = root.optJSONArray("categoryIds").toLongList(),
-            tagNames = root.optJSONArray("tagNames").toStringList(),
-            healthStatuses = root.optJSONArray("healthStatuses").toStringList().mapNotNull { value -> HealthStatus.entries.find { it.name == value } },
-            pinnedOnly = root.optBoolean("pinnedOnly"),
-            recentOnly = root.optBoolean("recentOnly"),
-            followUpStatuses = root.optJSONArray("followUpStatuses").toStringList().mapNotNull { value -> FollowUpStatus.entries.find { it.name == value } },
-            priorities = root.optJSONArray("priorities").toStringList().mapNotNull { value -> WebsitePriority.entries.find { it.name == value } },
-            duplicatesOnly = root.optBoolean("duplicatesOnly"),
-            includeNeedsAttention = root.optBoolean("includeNeedsAttention"),
-        )
-    }
+fun decodeSpec(json: String): SavedFilterSpec {
+    val root = JSONObject(json)
+    return SavedFilterSpec(
+        query = root.optString("query"),
+        categoryIds = root.optJSONArray("categoryIds").toLongList(),
+        tagNames = root.optJSONArray("tagNames").toStringList(),
+        healthStatuses = root.optJSONArray("healthStatuses").toStringList().mapNotNull { value -> HealthStatus.entries.find { it.name == value } },
+        pinnedOnly = root.optBoolean("pinnedOnly"),
+        recentOnly = root.optBoolean("recentOnly"),
+        followUpStatuses = root.optJSONArray("followUpStatuses").toStringList().mapNotNull { value -> FollowUpStatus.entries.find { it.name == value } },
+        priorities = root.optJSONArray("priorities").toStringList().mapNotNull { value -> WebsitePriority.entries.find { it.name == value } },
+        duplicatesOnly = root.optBoolean("duplicatesOnly"),
+        includeNeedsAttention = root.optBoolean("includeNeedsAttention"),
+        unsortedOnly = root.optBoolean("unsortedOnly"),
+    )
+}
 
-    private fun JSONArray?.toLongList(): List<Long> = buildList {
-        if (this@toLongList == null) return@buildList
-        repeat(length()) { index -> add(getLong(index)) }
-    }
+private fun JSONArray?.toLongList(): List<Long> = buildList {
+    if (this@toLongList == null) return@buildList
+    repeat(length()) { index -> add(getLong(index)) }
+}
 
-    private fun JSONArray?.toStringList(): List<String> = buildList {
-        if (this@toStringList == null) return@buildList
-        repeat(length()) { index -> add(getString(index)) }
-    }
+private fun JSONArray?.toStringList(): List<String> = buildList {
+    if (this@toStringList == null) return@buildList
+    repeat(length()) { index -> add(getString(index)) }
 }

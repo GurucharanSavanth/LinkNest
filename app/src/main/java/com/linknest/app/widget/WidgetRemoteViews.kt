@@ -2,7 +2,6 @@ package com.linknest.app.widget
 
 import androidx.core.net.toUri
 import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Paint
@@ -105,17 +104,6 @@ internal object WidgetRemoteViewsFactory {
         )
     }
 
-    fun updateWidgets(
-        context: Context,
-        appWidgetManager: AppWidgetManager,
-        appWidgetIds: IntArray,
-        remoteViewsProvider: (Int) -> RemoteViews,
-    ) {
-        appWidgetIds.forEach { widgetId ->
-            appWidgetManager.updateAppWidget(widgetId, remoteViewsProvider(widgetId))
-        }
-    }
-
     private fun textHeight(context: Context, sizeSp: Float, bold: Boolean = false): Int = Paint().apply {
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sizeSp, context.resources.displayMetrics)
         typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
@@ -129,7 +117,7 @@ internal object WidgetRemoteViewsFactory {
         context,
         requestCode,
         Intent(Intent.ACTION_VIEW, deepLink.toUri()).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             setPackage(context.packageName)
         },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

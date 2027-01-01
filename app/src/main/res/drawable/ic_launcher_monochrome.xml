@@ -1,0 +1,24 @@
+<!-- The chain link from ic_linknest_mark, scaled up and centred: themed icons tint by alpha only. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <group
+        android:pivotX="34.8"
+        android:pivotY="44.7"
+        android:scaleX="1.7"
+        android:scaleY="1.7"
+        android:translateX="1.2"
+        android:translateY="-8.7">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M30.8,38.4c1.84,-1.84 4.82,-1.84 6.66,0l1.12,1.12l-2.38,2.38l-1.12,-1.12c-0.53,-0.53 -1.39,-0.53 -1.92,0l-2.32,2.32c-0.53,0.53 -0.53,1.39 0,1.92l1.12,1.12l-2.38,2.38l-1.12,-1.12c-1.84,-1.84 -1.84,-4.82 0,-6.66l2.32,-2.32z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M41.2,38.4c1.84,1.84 1.84,4.82 0,6.66l-2.32,2.32c-1.84,1.84 -4.82,1.84 -6.66,0l-1.12,-1.12l2.38,-2.38l1.12,1.12c0.53,0.53 1.39,0.53 1.92,0l2.32,-2.32c0.53,-0.53 0.53,-1.39 0,-1.92l-1.12,-1.12l2.38,-2.38l1.12,1.12z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M39.7,41.1l2.38,2.38l-8.87,8.87l-2.38,-2.38z" />
+    </group>
+</vector>

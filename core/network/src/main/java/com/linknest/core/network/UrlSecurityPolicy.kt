@@ -26,25 +26,8 @@ object UrlSecurityPolicy {
         val ascii = runCatching {
             IDN.toASCII(trimmed, IDN.USE_STD3_ASCII_RULES).lowercase(Locale.US)
         }.getOrDefault(trimmed.lowercase(Locale.US))
-        validateHostSyntaxLenient(ascii)
         return ascii to (ascii != trimmed.lowercase(Locale.US))
     }
-
-    private fun validateHostSyntaxLenient(host: String) {
-        if (host.isBlank()) return
-        if (host.length > 253) return
-        if (host.startsWith('[') && host.endsWith(']')) return
-        if (IPV4_PATTERN.matches(host)) return
-        if (!host.contains('.')) return
-        host.split('.').forEach { label ->
-            if (label.isBlank() || label.length > 63) return@forEach
-        }
-    }
-
-    fun isHostAllowed(host: String): Boolean = runCatching {
-        normalizeHost(host)
-        true
-    }.getOrDefault(false)
 
     /**
      * Preflight check for outbound metadata, icon, and health requests. It rejects non-web
@@ -106,24 +89,6 @@ object UrlSecurityPolicy {
             .replace(MULTI_SPACE, " ")
             .take(MAX_QUERY_LENGTH)
 
-    fun safeFileExtension(mimeType: String?): String {
-        val normalized = mimeType
-            ?.substringBefore(';')
-            ?.trim()
-            ?.lowercase(Locale.US)
-            .orEmpty()
-        return when (normalized) {
-            "image/png" -> "png"
-            "image/jpeg" -> "jpg"
-            "image/webp" -> "webp"
-            "image/svg+xml" -> "svg"
-            "image/x-icon",
-            "image/vnd.microsoft.icon",
-            -> "ico"
-            else -> "bin"
-        }
-    }
-
     private fun validateHostSyntax(host: String) {
         require(host.length in 1..253) { "URL host is invalid." }
         if (host.startsWith('[') && host.endsWith(']')) {
@@ -143,7 +108,7 @@ object UrlSecurityPolicy {
     }
 
     private fun ensurePublicTarget(host: String) {
-        if (host == "localhost" || host.endsWith(".local")) {
+        if (host == "localhost" || LOCAL_SUFFIXES.any(".$host"::endsWith)) {
             error("Local and private network hosts are blocked.")
         }
         if (host.startsWith('[') && host.endsWith(']')) {
@@ -194,6 +159,9 @@ object UrlSecurityPolicy {
         require(!isPrivate) { "Local and private network hosts are blocked." }
     }
 
+    // Names that routers and home servers hand out; none of them is a public website.
+    private val LOCAL_SUFFIXES =
+        listOf(".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".pi.hole", ".fritz.box")
     private val IPV4_PATTERN = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
     private val LABEL_PATTERN = Regex("^[a-z0-9-]+\$")
     private val CONTROL_CHARACTERS = Regex("[\\p{Cntrl}]")

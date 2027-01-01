@@ -1,6 +1,7 @@
 package com.linknest.core.data.model
 
 import com.linknest.core.model.*
+import com.linknest.core.network.model.MetadataResult
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -65,5 +66,16 @@ class MetadataMergeTest {
             .mergeMetadataInto(existing.copy(finalUrl = null))
         assertEquals(existing.normalizedUrl, result.normalizedUrl)
         assertNull(result.finalUrl)
+    }
+
+    @Test fun fillMissing_keepsRealTitlesAndNeverErasesSavedMetadata() {
+        val fresh = MetadataResult("Remote title", "https://example.com/c", "https://example.com/f", "example.com",
+            null, "https://example.com/icon", IconSource.REL_ICON)
+        val placeholder = MetadataResult("Example.com", null, "https://example.com/", "example.com", null, null, IconSource.GENERATED)
+        val titled = placeholder.copy(title = "My title")
+
+        assertEquals("A failed fetch changes nothing", titled, placeholder.fillMissing(saved = titled))
+        assertEquals("A placeholder is replaced", fresh, fresh.fillMissing(saved = placeholder))
+        assertEquals("A real title stays", fresh.copy(title = "My title"), fresh.fillMissing(saved = titled))
     }
 }

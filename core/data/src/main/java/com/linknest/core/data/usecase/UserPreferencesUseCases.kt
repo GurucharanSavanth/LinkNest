@@ -21,14 +21,6 @@ class UpdateLayoutModeUseCase @Inject constructor(
     }
 }
 
-class UpdateTileSizeUseCase @Inject constructor(
-    private val userPreferencesRepository: UserPreferencesRepository,
-) {
-    suspend operator fun invoke(tileSizeDp: Int) {
-        userPreferencesRepository.setTileSizeDp(tileSizeDp)
-    }
-}
-
 class UpdateTileDensityModeUseCase @Inject constructor(
     private val userPreferencesRepository: UserPreferencesRepository,
 ) {

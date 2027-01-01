@@ -30,13 +30,13 @@ data class SelectableCategory(
     val colorHex: String,
     val iconType: IconType,
     val iconValue: String?,
-    val suggestionReason: String? = null,
 )
 
 data class CategorySuggestion(
     val categoryId: Long,
     val categoryName: String,
-    val reason: String,
+    /** True when earlier saves from this domain chose the category; false for a keyword guess. */
+    val fromHistory: Boolean,
     val score: Int,
 )
 
@@ -75,7 +75,6 @@ data class WebsiteListItem(
     val revisitAt: Long? = null,
     val sourceLabel: String? = null,
     val customLabel: String? = null,
-    val duplicateCount: Int = 0,
     val sortOrder: Int,
     val tagNames: List<String> = emptyList(),
 ) {
@@ -85,6 +84,10 @@ data class WebsiteListItem(
             IconSource.CUSTOM -> customIconUri.localImageOrNull() ?: cachedIconUri.localImageOrNull()
             else -> cachedIconUri.localImageOrNull()
         }
+
+    /** Saved without anything that helps to find it again: no tag, note, reason or pin. */
+    val isUnsorted: Boolean
+        get() = tagNames.isEmpty() && note.isNullOrBlank() && reasonSaved.isNullOrBlank() && !isPinned
 }
 
 @Immutable
@@ -95,38 +98,19 @@ data class DashboardCategory(
     val iconType: IconType,
     val iconValue: String?,
     val isCollapsed: Boolean,
-    val isArchived: Boolean,
     val websites: List<WebsiteListItem>,
 ) {
     val websiteCount: Int
         get() = websites.size
 }
 
-@Immutable
-data class DashboardSmartSection(
-    val id: String,
-    val title: String,
-    val websites: List<WebsiteListItem>,
-)
-
 @Stable
 data class DashboardModel(
     val categories: List<DashboardCategory> = emptyList(),
-    val smartSections: List<DashboardSmartSection> = emptyList(),
+    val pinned: List<WebsiteListItem> = emptyList(),
     val layoutMode: LayoutMode = LayoutMode.LIST,
-    val tileSizeDp: Int = UserPreferences.DEFAULT_TILE_SIZE_DP,
-    val tileDensityMode: TileDensityMode = TileDensityMode.ADAPTIVE,
     val adaptiveGridMinSizeDp: Int = 160,
-) {
-    val pinnedSection: DashboardSmartSection?
-        get() = smartSections.firstOrNull { it.id == "pinned" }
-
-    val recentSection: DashboardSmartSection?
-        get() = smartSections.firstOrNull { it.id == "recent" }
-
-    val mostUsedSection: DashboardSmartSection?
-        get() = smartSections.firstOrNull { it.id == "most_used" }
-}
+)
 
 @Immutable
 data class MetadataPreview(
@@ -138,47 +122,6 @@ data class MetadataPreview(
     val ogImageUrl: String?,
     val faviconUrl: String?,
     val chosenIconSource: IconSource,
-    val suggestedCategory: CategorySuggestion? = null,
-) {
-    val preferredIconUrl: String?
-        // Preview metadata is untrusted; only the guarded icon cache downloads images.
-        get() = null
-}
-
-@Immutable
-data class SearchResultItem(
-    val websiteId: Long,
-    val categoryId: Long,
-    val categoryName: String,
-    val title: String,
-    val domain: String,
-    val normalizedUrl: String,
-    val finalUrl: String?,
-    val faviconUrl: String?,
-    val ogImageUrl: String?,
-    val chosenIconSource: IconSource,
-    val customIconUri: String?,
-    val emojiIcon: String?,
-    val cachedIconUri: String?,
-    val healthStatus: HealthStatus,
-    val priority: WebsitePriority = WebsitePriority.NORMAL,
-    val followUpStatus: FollowUpStatus = FollowUpStatus.NONE,
-    val tagNames: List<String>,
-    val matchedFields: List<String>,
-) {
-    val preferredIconUrl: String?
-        get() = if (chosenIconSource == IconSource.EMOJI) null else cachedIconUri.localImageOrNull() ?: customIconUri.localImageOrNull()
-}
-
-data class SearchResultGroup(
-    val title: String,
-    val results: List<SearchResultItem>,
-)
-
-data class SearchResultModel(
-    val query: String = "",
-    val groups: List<SearchResultGroup> = emptyList(),
-    val totalCount: Int = 0,
 )
 
 data class RecentQuery(
@@ -186,16 +129,6 @@ data class RecentQuery(
     val query: String,
     val useCount: Int,
     val lastUsedAt: Long,
-)
-
-@Immutable
-data class SearchSuggestion(
-    val id: String,
-    val type: SearchSuggestionType,
-    val title: String,
-    val supportingText: String? = null,
-    val query: String,
-    val savedFilterId: Long? = null,
 )
 
 data class WidgetLink(
@@ -217,45 +150,6 @@ data class CategoryDraft(
     val iconValue: String? = null,
 )
 
-data class CategoryEditorModel(
-    val id: Long,
-    val name: String,
-    val colorHex: String,
-    val iconValue: String?,
-)
-
-enum class AddWebsitePhase {
-    IDLE,
-    SECURING_URL,
-    INSPECTING_WEBSITE,
-    SUGGESTING_CATEGORY,
-    RUNNING_SMART_CAPTURE,
-    REVIEWING_DUPLICATES,
-    RESOLVING_ICON,
-    SAVING,
-    SUCCESS,
-}
-
-@Immutable
-data class HealthReportItem(
-    val websiteId: Long,
-    val title: String,
-    val normalizedUrl: String,
-    val status: HealthStatus,
-    val detailMessage: String? = null,
-)
-
-data class SmartCaptureResult(
-    val suggestedCategory: CategorySuggestion? = null,
-    val suggestedTags: List<String> = emptyList(),
-    val cleanedTitle: String? = null,
-    val finalUrl: String? = null,
-    val iconConfidenceLabel: String? = null,
-    val loginRequiredHint: String? = null,
-    val suspiciousWarning: String? = null,
-    val lowConfidenceWarning: String? = null,
-)
-
 data class DuplicateMatch(
     val websiteId: Long,
     val type: DuplicateMatchType,
@@ -270,7 +164,7 @@ data class DuplicateCheckResult(
     val matches: List<DuplicateMatch>,
 ) {
     val primaryMatch: DuplicateMatch?
-        get() = matches.firstOrNull()
+        get() = matches.minByOrNull { it.type }
 }
 
 data class SavedFilterSpec(
@@ -284,6 +178,7 @@ data class SavedFilterSpec(
     val priorities: List<WebsitePriority> = emptyList(),
     val duplicatesOnly: Boolean = false,
     val includeNeedsAttention: Boolean = false,
+    val unsortedOnly: Boolean = false,
 )
 
 data class SavedFilter(
@@ -294,31 +189,21 @@ data class SavedFilter(
     val updatedAt: Long,
 )
 
-data class IntegrityEvent(
-    val id: Long,
-    val type: IntegrityEventType,
-    val title: String,
-    val summary: String,
-    val successful: Boolean,
-    val createdAt: Long,
-)
-
-data class IntegrityOverview(
-    val lastHealthCheckAt: Long? = null,
-    val lastBackupAt: Long? = null,
-    val lastRestoreAt: Long? = null,
-    val brokenLinksCount: Int = 0,
+@Immutable
+data class LibraryHealth(
+    val websiteCount: Int = 0,
+    /** Links a health check can reach but has not checked yet; links to devices and other apps never count. */
+    val uncheckedCount: Int = 0,
+    val lastCheckedAt: Long? = null,
+    val brokenCount: Int = 0,
+    val needsAttentionCount: Int = 0,
     val duplicateCount: Int = 0,
     val unsortedCount: Int = 0,
-    val cacheSizeBytes: Long = 0L,
-    val databaseSizeBytes: Long = 0L,
-    val recentEvents: List<IntegrityEvent> = emptyList(),
+    /** Broken links first, then other problems, then good ones, newest check first. */
+    val checkedLinks: List<WebsiteListItem> = emptyList(),
+    val databaseBytes: Long = 0L,
+    val iconBytes: Long = 0L,
 )
 
 // Remote URLs never reach the image loader; imported file paths are discarded during restore.
-private fun String?.localImageOrNull(): String? = this?.takeIf { value ->
-    runCatching {
-        val uri = java.net.URI(value)
-        uri.scheme == "content" || (uri.scheme == "file" && java.io.File(uri).isFile)
-    }.getOrDefault(false)
-}
+private fun String?.localImageOrNull(): String? = this?.takeIf { it.startsWith("file:") || it.startsWith("content:") }

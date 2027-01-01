@@ -1,6 +1,7 @@
 package com.linknest.core.designsystem
 
 import androidx.annotation.StringRes
+import androidx.compose.ui.graphics.Color
 import com.linknest.core.model.FollowUpStatus
 import com.linknest.core.model.HealthStatus
 import com.linknest.core.model.WebsitePriority
@@ -18,6 +19,20 @@ val HealthStatus.labelResource: Int
         HealthStatus.DEAD -> R.string.ui_health_dead
         HealthStatus.TIMEOUT -> R.string.ui_health_timeout
     }
+
+fun healthStatusColor(status: HealthStatus): Color = when (status) {
+    HealthStatus.OK -> Color(0xFF4CAF50)
+    HealthStatus.BLOCKED,
+    HealthStatus.LOGIN_REQUIRED,
+    HealthStatus.REDIRECTED,
+    -> Color(0xFFFFC107)
+    HealthStatus.DNS_FAILED,
+    HealthStatus.SSL_ISSUE,
+    HealthStatus.DEAD,
+    HealthStatus.TIMEOUT,
+    -> Color(0xFFEF5350)
+    HealthStatus.UNKNOWN -> Color(0xFF90A4AE)
+}
 
 @get:StringRes
 val WebsitePriority.labelResource: Int

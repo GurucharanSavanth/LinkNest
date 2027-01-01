@@ -1,6 +1,8 @@
 package com.linknest.feature.settings
 
+import android.content.Intent
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -55,21 +57,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linknest.core.designsystem.component.GlassPanel
 import com.linknest.core.designsystem.component.LinkNestGradientBackground
-import com.linknest.core.designsystem.labelResource
-import com.linknest.core.model.HealthStatus
 import com.linknest.core.model.TileDensityMode
 
 @Composable
 fun SettingsRoute(
     onBack: () -> Unit,
-    onOpenIntegrityCenter: () -> Unit,
     onOpenHealthReport: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = hiltViewModel(),
@@ -81,9 +82,6 @@ fun SettingsRoute(
     var importPickerOpen by rememberSaveable { mutableStateOf(false) }
 
     (uiState.importStatus as? ImportStatus.Preview)?.let { preview ->
-        val unavailableImages = preview.snapshot.omittedCustomImages + preview.snapshot.websites.count {
-            it.customIconUri != null && it.customIconAssetId == null
-        }
         AlertDialog(
             onDismissRequest = viewModel::resetImportStatus,
             title = { Text(stringResource(R.string.settings_replace_title)) },
@@ -93,8 +91,6 @@ fun SettingsRoute(
                     pluralStringResource(R.plurals.settings_website_count, preview.currentCount, preview.currentCount),
                     pluralStringResource(R.plurals.settings_website_count, preview.snapshot.websites.size, preview.snapshot.websites.size),
                     pluralStringResource(R.plurals.settings_category_count, preview.snapshot.categories.size, preview.snapshot.categories.size),
-                    preview.snapshot.assets.size,
-                    unavailableImages,
                 ))
             },
             confirmButton = { TextButton(onClick = viewModel::confirmImport) { Text(stringResource(R.string.settings_replace_library)) } },
@@ -110,8 +106,7 @@ fun SettingsRoute(
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
             }.onSuccess { viewModel.onBackupFolderSelected(uri.toString()) }
         }
@@ -149,9 +144,9 @@ fun SettingsRoute(
     var launchedSaveFor by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(uiState.exportStatus) {
         val status = uiState.exportStatus
-        if (status is ExportStatus.ReadyToSave && launchedSaveFor != status.pkg.fileName) {
-            launchedSaveFor = status.pkg.fileName
-            saveLauncher.launch(status.pkg.fileName)
+        if (status is ExportStatus.ReadyToSave && launchedSaveFor != status.fileName) {
+            launchedSaveFor = status.fileName
+            saveLauncher.launch(status.fileName)
         } else if (status !is ExportStatus.ReadyToSave) {
             launchedSaveFor = null
         }
@@ -163,7 +158,6 @@ fun SettingsRoute(
         modifier = modifier,
         onRestoreCategory = viewModel::restoreCategory,
         onBack = onBack,
-        onOpenIntegrityCenter = onOpenIntegrityCenter,
         onOpenHealthReport = onOpenHealthReport,
         onTileDensityModeSelected = viewModel::onTileDensityModeSelected,
         onBackgroundHealthChecksChanged = viewModel::onBackgroundHealthChecksChanged,
@@ -177,7 +171,6 @@ fun SettingsRoute(
         onExportBackup = viewModel::onExportBackup,
         onImportFromStaged = viewModel::onImportFromStaged,
         onImportFromRecovery = viewModel::onImportFromRecovery,
-        onReconcileRecovery = viewModel::onReconcileRecovery,
         onImportFromFile = {
             if (!importPickerOpen && !uiState.isBackupBusy) {
                 importPickerOpen = true
@@ -185,7 +178,6 @@ fun SettingsRoute(
             }
         },
         onImportFromText = viewModel::onImportFromText,
-        onRunHealthCheck = viewModel::onRunHealthCheck,
     )
 }
 
@@ -197,7 +189,6 @@ private fun SettingsScreen(
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
     onBack: () -> Unit,
-    onOpenIntegrityCenter: () -> Unit,
     onOpenHealthReport: () -> Unit,
     onTileDensityModeSelected: (TileDensityMode) -> Unit,
     onBackgroundHealthChecksChanged: (Boolean) -> Unit,
@@ -206,10 +197,8 @@ private fun SettingsScreen(
     onExportBackup: () -> Unit,
     onImportFromStaged: () -> Unit,
     onImportFromRecovery: () -> Unit,
-    onReconcileRecovery: () -> Unit,
     onImportFromFile: () -> Unit,
     onImportFromText: (String) -> Unit,
-    onRunHealthCheck: () -> Unit,
 ) {
     var showPasteDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -223,6 +212,9 @@ private fun SettingsScreen(
         )
     }
 
+    // A form opened from the old library could overwrite a link of the restored one.
+    BackHandler(enabled = uiState.isRestoring) {}
+
     LinkNestGradientBackground(modifier = modifier) {
         Scaffold(
             containerColor = Color.Transparent,
@@ -231,7 +223,7 @@ private fun SettingsScreen(
                 TopAppBar(
                     title = { Text(stringResource(R.string.settings_settings)) },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = onBack, enabled = !uiState.isRestoring) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.settings_go_back))
                         }
                     },
@@ -245,33 +237,12 @@ private fun SettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                if (uiState.archivedCategories.isNotEmpty()) {
-                    item(key = "archived-categories") {
-                        GlassPanel {
-                            Text(stringResource(R.string.settings_archived_categories), style = MaterialTheme.typography.titleMedium)
-                            uiState.archivedCategories.forEach { category ->
-                                TextButton(onClick = { onRestoreCategory(category.id) }) {
-                                    Text(stringResource(R.string.settings_restore_category, category.name))
-                                }
-                            }
-                        }
-                    }
-                }
                 item {
                     GlassPanel {
-                        Text(stringResource(R.string.settings_tools), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        SectionTitle(stringResource(R.string.settings_appearance))
                         Spacer(modifier = Modifier.height(12.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = onOpenIntegrityCenter) { Text(stringResource(R.string.settings_integrity_center)) }
-                            OutlinedButton(onClick = onOpenHealthReport) { Text(stringResource(R.string.settings_health_report)) }
-                        }
-                    }
-                }
-
-                item {
-                    GlassPanel {
-                        Text(stringResource(R.string.settings_tile_density), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(stringResource(R.string.settings_tile_density), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.height(8.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             TileDensityMode.entries.forEach { mode ->
                                 FilterChip(
@@ -296,6 +267,8 @@ private fun SettingsScreen(
 
                 item {
                     GlassPanel {
+                        SectionTitle(stringResource(R.string.settings_link_health))
+                        Spacer(modifier = Modifier.height(12.dp))
                         SettingToggle(
                             title = stringResource(R.string.settings_background_health_monitoring),
                             description = stringResource(R.string.settings_periodic_health_checks_in_background_with_network_constraints),
@@ -303,6 +276,8 @@ private fun SettingsScreen(
                             icon = { Icon(Icons.Rounded.HealthAndSafety, contentDescription = null) },
                             onCheckedChange = onBackgroundHealthChecksChanged,
                         )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(onClick = onOpenHealthReport, enabled = !uiState.isRestoring) { Text(stringResource(R.string.settings_library_health)) }
                     }
                 }
 
@@ -314,51 +289,18 @@ private fun SettingsScreen(
                         onExportBackup = onExportBackup,
                         onImportFromStaged = onImportFromStaged,
                         onImportFromRecovery = onImportFromRecovery,
-                        onReconcileRecovery = onReconcileRecovery,
                         onImportFromFile = onImportFromFile,
                         onPasteImport = { showPasteDialog = true },
                     )
                 }
 
-                item {
-                    GlassPanel {
-                        Text(stringResource(R.string.settings_health_monitor), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedButton(onClick = onRunHealthCheck, enabled = !uiState.isRunningHealthCheck) {
-                            if (uiState.isRunningHealthCheck) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(modifier = Modifier.padding(start = 8.dp))
-                                Text(stringResource(R.string.settings_checking))
-                            } else {
-                                Text(stringResource(R.string.settings_run_health_check))
-                            }
-                        }
-                        uiState.healthSummary?.let { summary ->
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(summary, style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (uiState.latestHealthReport.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(stringResource(R.string.settings_latest_report), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                uiState.latestHealthReport.take(6).forEach { item ->
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(item.title, fontWeight = FontWeight.Medium)
-                                            Text(item.normalizedUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        Text(
-                                            text = stringResource(item.status.labelResource),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = when (item.status) {
-                                                HealthStatus.OK -> Color(0xFF4CAF50)
-                                                HealthStatus.DEAD, HealthStatus.TIMEOUT -> MaterialTheme.colorScheme.error
-                                                HealthStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
-                                                else -> Color(0xFFFFC107)
-                                            },
-                                        )
-                                    }
+                if (uiState.archivedCategories.isNotEmpty()) {
+                    item(key = "archived-categories") {
+                        GlassPanel {
+                            SectionTitle(stringResource(R.string.settings_archived_categories))
+                            uiState.archivedCategories.forEach { category ->
+                                TextButton(onClick = { onRestoreCategory(category.id) }, enabled = !uiState.isRestoring) {
+                                    Text(stringResource(R.string.settings_restore_category, category.name))
                                 }
                             }
                         }
@@ -369,7 +311,16 @@ private fun SettingsScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.semantics { heading() },
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
+
 @Composable
 private fun BackupRestorePanel(
     uiState: SettingsUiState,
@@ -378,7 +329,6 @@ private fun BackupRestorePanel(
     onExportBackup: () -> Unit,
     onImportFromStaged: () -> Unit,
     onImportFromRecovery: () -> Unit,
-    onReconcileRecovery: () -> Unit,
     onImportFromFile: () -> Unit,
     onPasteImport: () -> Unit,
 ) {
@@ -388,7 +338,7 @@ private fun BackupRestorePanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.settings_backup_restore), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            SectionTitle(stringResource(R.string.settings_backup_restore))
             if (uiState.exportStatus is ExportStatus.Saved) {
                 Icon(Icons.Rounded.CheckCircle, contentDescription = stringResource(R.string.settings_saved), tint = Color(0xFF4CAF50), modifier = Modifier.size(20.dp))
             }
@@ -412,20 +362,18 @@ private fun BackupRestorePanel(
         // Export section
         Text(stringResource(R.string.settings_export), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
-                onClick = onExportBackup,
-                enabled = !uiState.isBackupBusy,
-                modifier = Modifier.weight(1f),
-            ) {
-                if (uiState.isExporting) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                } else {
-                    Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.padding(start = 6.dp))
-                    Text(stringResource(R.string.settings_export_backup))
-                }
+        Button(
+            onClick = onExportBackup,
+            enabled = !uiState.isBackupBusy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (uiState.isExporting) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
             }
+            Spacer(modifier = Modifier.padding(start = 6.dp))
+            Text(stringResource(R.string.settings_export_backup))
         }
 
         // Backup folder row
@@ -439,14 +387,16 @@ private fun BackupRestorePanel(
             Column(modifier = Modifier.weight(1f)) {
                 val folderUri = uiState.preferences.backupFolderUri
                 Text(
-                    text = if (folderUri != null) stringResource(R.string.settings_auto_save_folder_set) else stringResource(R.string.settings_no_auto_save_folder),
+                    text = if (folderUri != null) stringResource(R.string.settings_export_folder_set) else stringResource(R.string.settings_no_export_folder),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = if (folderUri != null) FontWeight.SemiBold else FontWeight.Normal,
                 )
                 if (folderUri != null) {
-                    Text(folderUri.takeLast(48), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(folderUri.toUri().lastPathSegment.orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        }
+        FlowRow {
             TextButton(onClick = onSetBackupFolder) {
                 Text(if (uiState.preferences.backupFolderUri != null) stringResource(R.string.settings_change) else stringResource(R.string.settings_set))
             }
@@ -465,7 +415,7 @@ private fun BackupRestorePanel(
             is ImportStatus.Running -> {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text(stringResource(R.string.settings_restoring_data), style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(if (uiState.isRestoring) R.string.settings_restoring_data else R.string.settings_reading_backup), style = MaterialTheme.typography.bodyMedium)
                 }
             }
             is ImportStatus.Success -> {
@@ -477,9 +427,15 @@ private fun BackupRestorePanel(
                             pluralStringResource(R.plurals.settings_website_count, status.websiteCount, status.websiteCount),
                             pluralStringResource(R.plurals.settings_category_count, status.categoryCount, status.categoryCount),
                         ),
+                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color(0xFF4CAF50),
                     )
+                    if (uiState.recoveryInfo != null) {
+                        TextButton(onClick = onImportFromRecovery, enabled = !uiState.isBackupBusy) {
+                            Text(stringResource(R.string.settings_undo))
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
             }
@@ -491,20 +447,14 @@ private fun BackupRestorePanel(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = onReconcileRecovery,
-                enabled = !uiState.isBackupBusy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(stringResource(if (uiState.isReconcilingRecovery) R.string.settings_reconciling_recovery else R.string.settings_reconcile_recovery))
-            }
-            uiState.recoveryInfo?.let { info ->
-                Button(
+            // Right after a restore the success message already offers Undo.
+            uiState.recoveryInfo?.takeIf { uiState.importStatus !is ImportStatus.Success }?.let { info ->
+                OutlinedButton(
                     onClick = onImportFromRecovery,
                     enabled = !uiState.isBackupBusy,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(stringResource(R.string.settings_preview_recovery, info.modifiedAtMillis.formatTimestamp()))
+                    Text(stringResource(R.string.settings_undo_last_restore, info.modifiedAtMillis.formatTimestamp()))
                 }
             }
             if (uiState.hasStagedBackup) {
@@ -533,7 +483,6 @@ private fun BackupRestorePanel(
                 Text(stringResource(R.string.settings_paste_backup_text))
             }
         }
-
     }
 }
 

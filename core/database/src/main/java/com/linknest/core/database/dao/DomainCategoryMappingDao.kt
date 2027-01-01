@@ -10,11 +10,9 @@ import com.linknest.core.database.model.DomainCategorySuggestionRow
 interface DomainCategoryMappingDao {
     @Query(
         """
-        SELECT m.domain AS domain,
-               m.category_id AS categoryId,
+        SELECT m.category_id AS categoryId,
                c.name AS categoryName,
-               m.usage_count AS usageCount,
-               m.last_used_at AS lastUsedAt
+               m.usage_count AS usageCount
         FROM domain_category_mapping m
         INNER JOIN categories c ON c.id = m.category_id
         WHERE m.domain = :domain

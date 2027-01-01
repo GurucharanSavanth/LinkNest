@@ -12,7 +12,6 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.LinkNest"
         android:usesCleartextTraffic="false">
@@ -20,11 +19,18 @@
             android:name="android.app.shortcuts"
             android:resource="@xml/linknest_shortcuts" />
 
+        <!-- Drop only WorkManager's initializer (the app supplies its own Configuration); the baseline
+             profile and EmojiCompat initializers must still run. -->
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"
             android:exported="false"
-            tools:node="remove" />
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
 
         <activity
             android:name=".MainActivity"
@@ -41,18 +47,20 @@
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
+                <!-- Not BROWSABLE: a web page must not drive the app. Widgets and shortcuts name it explicitly. -->
 
                 <data android:scheme="linknest" />
             </intent-filter>
         </activity>
 
+        <!-- Its own task: in the app's task, Android would only bring LinkNest forward for a second share. -->
         <activity
             android:name=".share.ShareEntryActivity"
             android:excludeFromRecents="true"
             android:exported="true"
             android:noHistory="true"
-            android:theme="@style/Theme.LinkNest">
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
 
@@ -64,7 +72,8 @@
 
         <receiver
             android:name=".widget.LinkNestWidgetProvider"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_pinned_title">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -76,7 +85,8 @@
 
         <receiver
             android:name=".widget.RecentLinksWidgetProvider"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_recent_title">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -88,7 +98,8 @@
 
         <receiver
             android:name=".widget.CategoryLinksWidgetProvider"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_category_title">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -100,7 +111,8 @@
 
         <receiver
             android:name=".widget.QuickAddWidgetProvider"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_quick_add_title">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

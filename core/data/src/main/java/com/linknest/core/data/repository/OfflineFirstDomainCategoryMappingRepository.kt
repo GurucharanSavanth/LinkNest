@@ -2,7 +2,6 @@ package com.linknest.core.data.repository
 
 import com.linknest.core.common.time.TimeProvider
 import com.linknest.core.data.mapper.asCategorySuggestion
-import com.linknest.core.data.model.DomainCategoryMapping
 import com.linknest.core.database.dao.CategoryDao
 import com.linknest.core.database.dao.DomainCategoryMappingDao
 import com.linknest.core.database.entity.DomainCategoryMappingEntity
@@ -45,7 +44,7 @@ class OfflineFirstDomainCategoryMappingRepository @Inject constructor(
                     CategorySuggestion(
                         categoryId = category.id,
                         categoryName = category.name,
-                        reason = "Keyword match from URL context",
+                        fromHistory = false,
                         score = baseScore,
                     )
                 }
@@ -70,16 +69,6 @@ class OfflineFirstDomainCategoryMappingRepository @Inject constructor(
             ),
         )
     }
-
-    override suspend fun getAllMappings(): List<DomainCategoryMapping> =
-        mappingDao.getAllMappings().map { entity ->
-            DomainCategoryMapping(
-                domain = entity.domain,
-                categoryId = entity.categoryId,
-                usageCount = entity.usageCount,
-                lastUsedAt = entity.lastUsedAt,
-            )
-        }
 
     private fun keywordScore(
         categoryName: String,

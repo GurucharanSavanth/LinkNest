@@ -1,7 +1,10 @@
 package com.linknest.feature.dashboard
 
 import android.content.res.Resources
+import com.linknest.core.data.usecase.matchesAll
+import com.linknest.core.data.usecase.queryTerms
 import com.linknest.core.designsystem.labelResource
+import com.linknest.core.model.DashboardModel
 import com.linknest.core.model.FollowUpStatus
 import com.linknest.core.model.WebsiteListItem
 import com.linknest.core.model.WebsitePriority
@@ -27,12 +30,14 @@ internal fun WebsiteListItem.dashboardMetadataSummary(resources: Resources): Str
     return if (segments.hasNext()) resources.getString(R.string.dashboard_metadata_pair, first, segments.next()) else first
 }
 
-internal fun WebsiteListItem.matchesDashboardQuery(query: String): Boolean =
-    title.contains(query, ignoreCase = true) ||
-        domain.contains(query, ignoreCase = true) ||
-        normalizedUrl.contains(query, ignoreCase = true) ||
-        note.orEmpty().contains(query, ignoreCase = true) ||
-        reasonSaved.orEmpty().contains(query, ignoreCase = true) ||
-        sourceLabel.orEmpty().contains(query, ignoreCase = true) ||
-        customLabel.orEmpty().contains(query, ignoreCase = true) ||
-        tagNames.any { it.contains(query, ignoreCase = true) }
+/** Search results: only links that match, always expanded, and no Pinned row repeating them. */
+internal fun DashboardModel.filteredBy(query: String): DashboardModel {
+    val terms = queryTerms(query)
+    return copy(
+        categories = categories.mapNotNull { category ->
+            val matches = category.websites.filter { it.matchesAll(terms, category.name) }
+            if (matches.isEmpty()) null else category.copy(websites = matches, isCollapsed = false)
+        },
+        pinned = emptyList(),
+    )
+}

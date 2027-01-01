@@ -52,7 +52,7 @@ class BackupMediaStore @Inject constructor(
             catch (_: Exception) { omitted++; null }
             website.copy(customIconUri = null, customIconAssetId = asset?.id)
         }
-        snapshot.copy(websites = websites, iconCache = emptyList(), assets = assets.values.toList(), omittedCustomImages = omitted)
+        snapshot.copy(websites = websites, assets = assets.values.toList(), omittedCustomImages = omitted)
     }
 
     /** Publishes only generated names; the caller removes unreferenced files after rollback/restart. */
@@ -82,17 +82,20 @@ class BackupMediaStore @Inject constructor(
         }
     }
 
+    /** [referencedUris] must name every custom icon and cached icon still in use: other app-owned image files are deleted. */
     suspend fun removeUnreferenced(referencedUris: Set<String>) = withContext(ioDispatcher) {
-        val ownedDirectory = directory.canonicalFile
         val referencedFiles = referencedUris.mapNotNull { source ->
             runCatching {
                 val uri = URI(source)
-                if (uri.scheme != "file") return@runCatching null
-                File(uri).canonicalFile.takeIf { it.parentFile == ownedDirectory }
+                if (uri.scheme == "file") File(uri).canonicalFile else null
             }.getOrNull()
         }.toSet()
-        directory.listFiles().orEmpty().filter { it.name.matches(Regex("asset-[a-f0-9-]{36}\\.image")) }
-            .filter { it.canonicalFile !in referencedFiles }.forEach { it.delete() }
+        val generatedMedia = directory.listFiles().orEmpty().filter { it.name.matches(Regex("asset-[a-f0-9-]{36}\\.image")) }
+        // An icon file is written shortly before its database row; the margin protects a save still in progress.
+        val staleBefore = System.currentTimeMillis() - ICON_SAVE_MARGIN_MILLIS
+        val staleIcons = LinkNestStorage.iconCacheDirectory(context).listFiles().orEmpty()
+            .filter { it.isFile && it.lastModified() < staleBefore }
+        (generatedMedia + staleIcons).filter { it.canonicalFile !in referencedFiles }.forEach { it.delete() }
     }
 
     private fun inspect(bytes: ByteArray): Pair<String, Long> {
@@ -118,5 +121,8 @@ class BackupMediaStore @Inject constructor(
         }
     }
 
-    private companion object { const val MAX_TOTAL_PIXELS = 8L * 1024 * 1024 }
+    private companion object {
+        const val MAX_TOTAL_PIXELS = 8L * 1024 * 1024
+        const val ICON_SAVE_MARGIN_MILLIS = 60L * 60 * 1000
+    }
 }

@@ -1,154 +1,104 @@
 package com.linknest.core.data.backup
 
 import android.util.AtomicFile
-import com.linknest.core.data.model.BackupSnapshot
-import com.linknest.core.data.model.RecoveryOutcome
-import com.linknest.core.data.model.RecoveryReconciliation
 import java.io.File
-import java.security.MessageDigest
+import java.io.IOException
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Two verified generations; incomplete operations remain protected until explicitly completed. */
+/**
+ * Verified copies of the library, each taken just before a restore replaced it; the index lists them newest first.
+ *
+ * A restore calls [stage] before it deletes anything, then [prune] after its commit or [discard] after a failure.
+ * If the process dies in between, an extra copy simply stays until the next restore has committed.
+ * [BackupFileManager] makes sure that only one call runs at a time.
+ */
 internal class RecoveryBackupStore(
     private val directory: File,
     private val serializer: BackupSerializer,
-    private val manifestWriter: (AtomicFile, ByteArray) -> Unit = ::writeRecoveryFile,
+    private val indexWriter: (AtomicFile, ByteArray) -> Unit = ::writeDurably,
 ) {
-    private data class Generation(
-        val name: String, val checksum: String, val completed: Boolean, val createdAt: Long,
-        val phase: String = "STAGED", val before: String? = null, val expected: String? = null,
-    )
-    private val manifest get() = AtomicFile(File(directory, "recovery-index.json"))
+    private data class Copy(val name: String, val checksum: String)
+    private val index get() = AtomicFile(File(directory, "recovery-index.json"))
 
-    @Synchronized fun stage(pkg: BackupPackage): File {
-        val snapshot = serializer.deserialize(pkg.payload)
-        validateBackup(snapshot)
+    /** Returns the new copy, or null when the newest kept copy already holds this library. Deletes nothing. */
+    fun stage(pkg: BackupPackage): File? {
+        val library = serializer.deserialize(pkg.payload)
+        validateBackup(library)
         val bytes = pkg.payload.toByteArray(Charsets.UTF_8)
-        require(bytes.size <= MAX_BYTES) { "Recovery snapshot exceeds the 32 MiB encoded limit." }
+        require(bytes.size <= MAX_BYTES) { "Recovery copy exceeds the 32 MiB encoded limit." }
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create recovery directory." }
-        val previous = generations()
-        val verifiedSource = latest()?.name
-        previous.filter { !it.completed }.forEach { entry ->
-            val existing = File(directory, entry.name)
-            val recovered = try {
-                val text = AtomicFile(existing).openRead().bufferedReader(Charsets.UTF_8).use { it.readBackupText() }
-                if (text.toByteArray(Charsets.UTF_8).checksum() == entry.checksum) serializer.deserialize(text) else null
-            } catch (_: Exception) { null }
-            if (recovered?.copy(exportedAt = 0) == snapshot.copy(exportedAt = 0)) return existing
+        val kept = copies().filter(::isIntact).take(RETAINED)
+        // Only the newest copy may be reused: an older match would leave a different library as the one to go back to.
+        val newest = kept.firstOrNull()?.let { runCatching { serializer.deserialize(File(directory, it.name).readText()) }.getOrNull() }
+        if (newest?.copy(exportedAt = library.exportedAt) == library) {
+            publish(kept)
+            File(directory, kept.first().name).setLastModified(System.currentTimeMillis()) // Shown as the undo date.
+            return null
         }
-        check(previous.count { !it.completed } < RETAINED) {
-            "Two recovery snapshots protect incomplete restores. Resolve recovery before replacing the library again."
-        }
-        // Reclaim only unpublished, app-owned generations after AtomicFile recovered the manifest.
-        directory.listFiles()?.filter { it.name.matches(FILE_NAME) && previous.none { entry -> entry.name == it.name } }
-            ?.forEach { AtomicFile(it).delete() }
-        val protected = previous.filter { !it.completed || it.name == verifiedSource }
-        check(protected.size < RETAINED) {
-            "Recovery snapshots protect unresolved operations and the last verified recovery. Resolve recovery before replacing the library again."
-        }
-        val name = "recovery-${UUID.randomUUID()}.json"
-        val target = File(directory, name)
-        writeRecoveryFile(AtomicFile(target), bytes)
-        check(target.readBytes().contentEquals(bytes)) { "Recovery snapshot verification failed." }
-        val newest = Generation(name, bytes.checksum(), false, System.currentTimeMillis())
-        val retained = (listOf(newest) + protected + previous.filter { it.completed })
-            .distinctBy { it.name }.take(RETAINED)
+        val target = File(directory, "recovery-${UUID.randomUUID()}.json")
         try {
-            publish(retained)
+            writeDurably(AtomicFile(target), bytes)
+            check(target.readBytes().contentEquals(bytes)) { "Recovery copy verification failed." }
+            publish(listOf(Copy(target.name, bytes.assetChecksum())) + kept)
         } catch (failure: Exception) {
-            AtomicFile(target).delete()
+            discard(target)
             throw failure
         }
-        previous.filter { old -> retained.none { it.name == old.name } }
-            .forEach { AtomicFile(File(directory, it.name)).delete() }
         return target
     }
 
-    @Synchronized fun complete(file: File) {
-        val entries = generations()
-        require(entries.any { File(directory, it.name).absolutePath == file.absolutePath }) { "Unknown recovery generation." }
-        publish(entries.map { if (File(directory, it.name).absolutePath == file.absolutePath) it.copy(completed = true) else it })
+    /** A listed copy without a file does not count, so this undoes [stage] completely, even on a full disk. */
+    fun discard(copy: File) = AtomicFile(copy).delete()
+
+    /** Call only after the restore has committed: this is the one place where older copies are deleted. */
+    fun prune() {
+        val kept = readIndex().take(RETAINED)
+        publish(kept)
+        directory.listFiles().orEmpty().filter { file ->
+            // AtomicFile keeps an interrupted write next to its target, as ".json.new".
+            val name = file.name.substringBefore(".json") + ".json"
+            name.matches(FILE_NAME) && kept.none { it.name == name }
+        }.forEach { it.delete() }
     }
 
-    @Synchronized fun prepare(name: String, current: BackupSnapshot, incoming: BackupSnapshot) {
-        val entries = generations()
-        val entry = entries.singleOrNull { it.name == name && !it.completed }
-            ?: error("Recovery operation is missing or already completed.")
-        val before = recoveryFingerprint(readSnapshot(entry))
-        require(recoveryFingerprint(current) == before) { "The library changed after recovery staging. Preview and confirm again." }
-        publish(entries.map { if (it.name == name) it.copy(phase = "PREPARED", before = before, expected = recoveryFingerprint(incoming)) else it })
-    }
+    fun latest(): File? = copies().firstOrNull(::isIntact)?.let { File(directory, it.name) }
 
-    @Synchronized fun committed(name: String) {
-        val entries = generations()
-        check(entries.any { it.name == name && it.phase == "PREPARED" }) { "Recovery operation was not prepared." }
-        publish(entries.map { if (it.name == name) it.copy(phase = "COMMITTED") else it })
-    }
+    /** [stage] validated the content before it recorded the hash, so matching bytes need no second parse. */
+    private fun isIntact(copy: Copy): Boolean =
+        try { File(directory, copy.name).readBytes().assetChecksum() == copy.checksum } catch (_: IOException) { false }
 
-    @Synchronized fun reconcile(current: BackupSnapshot): List<RecoveryReconciliation> {
-        val entries = generations()
-        val actual = recoveryFingerprint(current)
-        val currentComparable = current.omittedCustomImages == 0 && current.websites.none { it.customIconUri != null && it.customIconAssetId == null }
-        val results = entries.filter { !it.completed }.map { entry ->
-            val staged = runCatching { readSnapshot(entry) }.getOrNull()
-            val before = entry.before ?: staged?.let(::recoveryFingerprint)
-            val beforeComparable = staged != null && staged.omittedCustomImages == 0 &&
-                staged.websites.none { it.customIconUri != null && it.customIconAssetId == null }
-            val outcome = when {
-                entry.phase == "COMMITTED" -> RecoveryOutcome.COMMIT_RECORDED
-                currentComparable && beforeComparable && actual == before -> RecoveryOutcome.ORIGINAL_PRESENT
-                currentComparable && actual == entry.expected -> RecoveryOutcome.IMPORTED_PRESENT
-                else -> RecoveryOutcome.UNKNOWN
+    /** A damaged index must neither block a restore nor hide the copies, so they are then recognized by their content. */
+    private fun copies(): List<Copy> = runCatching { readIndex() }.getOrElse {
+        directory.listFiles().orEmpty().filter { it.name.matches(FILE_NAME) }.sortedByDescending { it.lastModified() }
+            .mapNotNull { file ->
+                runCatching {
+                    val text = file.bufferedReader(Charsets.UTF_8).use { it.readBackupText() }
+                    validateBackup(serializer.deserialize(text))
+                    Copy(file.name, text.toByteArray(Charsets.UTF_8).assetChecksum())
+                }.getOrNull()
             }
-            RecoveryReconciliation(entry.name, outcome)
-        }
-        val proven = results.filter { it.outcome != RecoveryOutcome.UNKNOWN }.map { it.generationName }.toSet()
-        if (proven.isNotEmpty()) publish(entries.map { if (it.name in proven) it.copy(completed = true) else it })
-        return results
     }
 
-    @Synchronized fun latest(): File? = generations().firstNotNullOfOrNull { entry ->
-        try { readSnapshot(entry); File(directory, entry.name) }
-        catch (_: java.io.IOException) { null }
-        catch (_: IllegalArgumentException) { null }
-        catch (_: org.json.JSONException) { null }
-    }
-
-    private fun readSnapshot(entry: Generation): BackupSnapshot {
-        val text = AtomicFile(File(directory, entry.name)).openRead().bufferedReader(Charsets.UTF_8).use { it.readBackupText() }
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        require(bytes.size <= MAX_BYTES && bytes.checksum() == entry.checksum) { "Recovery checksum mismatch." }
-        return serializer.deserialize(text).also(::validateBackup)
-    }
-
-    private fun generations(): List<Generation> {
-        if (!manifest.baseFile.exists() && !File(directory, "recovery-index.json.bak").exists()) return emptyList()
-        val entries = JSONObject(manifest.openRead().bufferedReader(Charsets.UTF_8).use { it.readBackupText(4096) })
-        val array = entries.getJSONArray("generations")
-        require(array.length() <= RETAINED) { "Invalid recovery manifest." }
-        return List(array.length()) { index ->
-            val entry = array.getJSONObject(index)
+    /** Older versions also wrote completed, phase, before and expected; only the name and the hash matter. */
+    private fun readIndex(): List<Copy> {
+        val text = index.openRead().bufferedReader(Charsets.UTF_8).use { it.readBackupText(4096) }
+        val entries = JSONObject(text).getJSONArray("generations")
+        return List(entries.length()) { position ->
+            val entry = entries.getJSONObject(position)
             val name = entry.getString("name")
             require(name.matches(FILE_NAME)) { "Invalid recovery filename." }
-            Generation(name, entry.getString("checksum"), entry.getBoolean("completed"), entry.getLong("createdAt"),
-                entry.optString("phase", "STAGED"), entry.optString("before").takeIf { it.isNotBlank() },
-                entry.optString("expected").takeIf { it.isNotBlank() })
-        }.also { require(it.map { entry -> entry.name }.distinct().size == it.size) }
+            Copy(name, entry.getString("checksum"))
+        }
     }
 
-    private fun publish(entries: List<Generation>) {
-        val json = JSONObject().put("version", 1).put("generations", JSONArray().apply {
-            entries.forEach { entry -> put(JSONObject().put("name", entry.name).put("checksum", entry.checksum).put("completed", entry.completed).put("createdAt", entry.createdAt).put("phase", entry.phase).put("before", entry.before).put("expected", entry.expected)) }
-        })
-        val bytes = json.toString().toByteArray(Charsets.UTF_8)
-        manifestWriter(manifest, bytes)
-        check(manifest.openRead().use { it.readBytes() }.contentEquals(bytes)) { "Recovery manifest publication could not be verified." }
+    private fun publish(copies: List<Copy>) {
+        val entries = JSONArray(copies.map { JSONObject().put("name", it.name).put("checksum", it.checksum) })
+        val bytes = JSONObject().put("version", 1).put("generations", entries).toString().toByteArray(Charsets.UTF_8)
+        indexWriter(index, bytes)
+        check(index.openRead().use { it.readBytes() }.contentEquals(bytes)) { "Recovery index could not be verified." }
     }
-
-    private fun ByteArray.checksum(): String = MessageDigest.getInstance("SHA-256")
-        .digest(this).joinToString("") { "%02x".format(it) }
 
     private companion object {
         const val RETAINED = 2
@@ -157,7 +107,8 @@ internal class RecoveryBackupStore(
     }
 }
 
-private fun writeRecoveryFile(file: AtomicFile, bytes: ByteArray) {
+/** AtomicFile only logs a failed rename, so callers read the published file back. */
+internal fun writeDurably(file: AtomicFile, bytes: ByteArray) {
     val output = file.startWrite()
     try {
         output.write(bytes)

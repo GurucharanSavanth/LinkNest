@@ -5,7 +5,6 @@ data class DuplicateWebsiteRow(
     val categoryId: Long,
     val categoryName: String,
     val title: String,
-    val canonicalUrl: String?,
     val normalizedUrl: String,
     val finalUrl: String?,
     val domain: String,

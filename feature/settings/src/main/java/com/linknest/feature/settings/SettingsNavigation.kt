@@ -8,33 +8,24 @@ import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
 
 const val SETTINGS_ROUTE = "settings"
-const val INTEGRITY_CENTER_ROUTE = "integrity-center"
 const val HEALTH_REPORT_ROUTE = "health-report"
 const val HEALTH_REPORT_AUTO_RUN_ARG = "autorun"
 private const val HEALTH_REPORT_ROUTE_PATTERN =
     "$HEALTH_REPORT_ROUTE?$HEALTH_REPORT_AUTO_RUN_ARG={$HEALTH_REPORT_AUTO_RUN_ARG}"
 
 fun NavController.navigateToSettings() {
-    navigate(SETTINGS_ROUTE)
+    navigate(SETTINGS_ROUTE) { launchSingleTop = true }
 }
 
-fun NavController.navigateToIntegrityCenter() {
-    navigate(INTEGRITY_CENTER_ROUTE)
-}
-
-fun NavController.navigateToHealthReport(autoRun: Boolean = false) {
-    val route = if (autoRun) {
-        "$HEALTH_REPORT_ROUTE?$HEALTH_REPORT_AUTO_RUN_ARG=true"
-    } else {
-        HEALTH_REPORT_ROUTE
-    }
-    navigate(route)
+fun NavController.navigateToHealthReport() {
+    navigate(HEALTH_REPORT_ROUTE) { launchSingleTop = true }
 }
 
 fun NavGraphBuilder.settingsScreen(
     onBack: () -> Unit,
-    onOpenIntegrityCenter: () -> Unit,
     onOpenHealthReport: () -> Unit,
+    onOpenIssue: (LibraryIssue) -> Unit,
+    onEditWebsite: (Long) -> Unit,
 ) {
     composable(
         route = SETTINGS_ROUTE,
@@ -44,25 +35,13 @@ fun NavGraphBuilder.settingsScreen(
     ) {
         SettingsRoute(
             onBack = onBack,
-            onOpenIntegrityCenter = onOpenIntegrityCenter,
-            onOpenHealthReport = onOpenHealthReport,
-        )
-    }
-
-    composable(
-        route = INTEGRITY_CENTER_ROUTE,
-        deepLinks = listOf(
-            navDeepLink { uriPattern = "linknest://integrity" },
-        ),
-    ) {
-        IntegrityCenterRoute(
-            onBack = onBack,
             onOpenHealthReport = onOpenHealthReport,
         )
     }
 
     composable(
         route = HEALTH_REPORT_ROUTE_PATTERN,
+        // The launcher shortcut's deep link sets autorun; in-app navigation leaves it off.
         arguments = listOf(
             navArgument(HEALTH_REPORT_AUTO_RUN_ARG) {
                 type = NavType.BoolType
@@ -76,6 +55,8 @@ fun NavGraphBuilder.settingsScreen(
     ) {
         HealthReportRoute(
             onBack = onBack,
+            onOpenIssue = onOpenIssue,
+            onEditWebsite = onEditWebsite,
         )
     }
 }

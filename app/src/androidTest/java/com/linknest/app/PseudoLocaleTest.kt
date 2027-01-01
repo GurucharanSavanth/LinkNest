@@ -26,9 +26,9 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import com.linknest.app.testing.visibleTextNode
-import com.linknest.core.model.IntegrityOverview
-import com.linknest.feature.settings.IntegrityCenterScreen
-import com.linknest.feature.settings.IntegrityCenterUiState
+import com.linknest.core.model.LibraryHealth
+import com.linknest.feature.settings.HealthReportScreen
+import com.linknest.feature.settings.HealthReportUiState
 import com.linknest.feature.settings.R as SettingsR
 
 @SdkSuppress(minSdkVersion = 33)
@@ -88,7 +88,7 @@ class PseudoLocaleTest {
     }
 }
 
-class LocalizedIntegrityValuesTest {
+class LocalizedHealthValuesTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun timestampsAndCountsUseTheScreenLocale() {
@@ -97,19 +97,19 @@ class LocalizedIntegrityValuesTest {
             clear()
             set(2024, Calendar.JANUARY, 3, 16, 37)
         }.timeInMillis
-        val state = IntegrityCenterUiState(
+        val state = HealthReportUiState(
             isLoading = false,
-            overview = IntegrityOverview(lastHealthCheckAt = timestamp, brokenLinksCount = 1234),
+            health = LibraryHealth(websiteCount = 5678, lastCheckedAt = timestamp, brokenCount = 1234),
         )
         compose.activityRule.scenario.onActivity { activity ->
             val configuration = Configuration(activity.resources.configuration).apply { setLocale(arabic) }
             val context = activity.createConfigurationContext(configuration)
             activity.setContent {
                 CompositionLocalProvider(LocalConfiguration provides configuration, LocalContext provides context) {
-                    IntegrityCenterScreen(
+                    HealthReportScreen(
                         uiState = state,
                         snackbarHostState = remember { SnackbarHostState() },
-                        onBack = {}, onRefresh = {}, onOpenHealthReport = {},
+                        onBack = {}, onRunHealthCheck = {}, onOpenIssue = {}, onEditWebsite = {},
                     )
                 }
             }

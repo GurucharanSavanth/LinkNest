@@ -4,20 +4,11 @@ import com.linknest.core.model.FollowUpStatus
 import com.linknest.core.model.HealthStatus
 import com.linknest.core.model.IconSource
 import com.linknest.core.model.IconType
-import com.linknest.core.model.MetadataPreview
+import com.linknest.core.model.WebsiteListItem
 import com.linknest.core.model.WebsitePriority
+import com.linknest.core.network.model.MetadataResult
 
-data class AddWebsiteRequest(
-    val rawUrl: String,
-    val categoryId: Long,
-    val customIconUri: String? = null,
-    val emojiIcon: String? = null,
-    val tileSizeDp: Int? = null,
-    val isPinned: Boolean = false,
-    val preview: MetadataPreview? = null,
-    val tagNames: List<String> = emptyList(),
-)
-
+/** [healthStatus] and [lastCheckedAt] are never stored: only a real probe decides a link's health. */
 data class PersistWebsiteRequest(
     val existingWebsiteId: Long? = null,
     val categoryId: Long,
@@ -34,7 +25,7 @@ data class PersistWebsiteRequest(
     val tileSizeDp: Int?,
     val sortOrder: Int,
     val isPinned: Boolean,
-    val healthStatus: HealthStatus,
+    val healthStatus: HealthStatus = HealthStatus.UNKNOWN,
     val note: String? = null,
     val reasonSaved: String? = null,
     val priority: WebsitePriority = WebsitePriority.NORMAL,
@@ -44,7 +35,7 @@ data class PersistWebsiteRequest(
     val customLabel: String? = null,
     val createdAt: Long,
     val updatedAt: Long,
-    val lastCheckedAt: Long?,
+    val lastCheckedAt: Long? = null,
     val tagIds: List<Long> = emptyList(),
     val iconCache: PersistedIconCache? = null,
 )
@@ -59,7 +50,7 @@ data class PersistedIconCache(
 )
 
 /** Metadata merge fills missing values while preserving the saved link and personal choices. */
-fun PersistWebsiteRequest.mergeMetadataInto(existing: com.linknest.core.model.WebsiteListItem): PersistWebsiteRequest {
+fun PersistWebsiteRequest.mergeMetadataInto(existing: WebsiteListItem): PersistWebsiteRequest {
     val useIncomingIcon = existing.cachedIconUri == null &&
         existing.chosenIconSource !in setOf(IconSource.CUSTOM, IconSource.EMOJI) && iconCache != null
     return copy(
@@ -79,6 +70,17 @@ fun PersistWebsiteRequest.mergeMetadataInto(existing: com.linknest.core.model.We
         sourceLabel = existing.sourceLabel ?: sourceLabel, customLabel = existing.customLabel ?: customLabel,
     )
 }
+
+/** A fresh fetch completes what was [saved] without replacing a real title or erasing it after a failed fetch. */
+fun MetadataResult.fillMissing(saved: MetadataResult): MetadataResult = when {
+    chosenIconSource == IconSource.GENERATED -> saved
+    isPlaceholderTitle(saved.title, saved.domain) -> this
+    else -> copy(title = saved.title)
+}
+
+/** The app stores the domain as the title when it could not read one; any other title is the user's. */
+internal fun isPlaceholderTitle(title: String, domain: String): Boolean =
+    title.isBlank() || title.equals(domain, ignoreCase = true)
 
 data class DomainCategoryMapping(
     val domain: String,
@@ -106,5 +108,4 @@ data class WebsiteHealthUpdate(
     val websiteId: Long,
     val status: HealthStatus,
     val checkedAt: Long,
-    val detailMessage: String? = null,
 )

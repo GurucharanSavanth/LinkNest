@@ -1,33 +1,39 @@
 package com.linknest.app
 
-import android.os.Bundle
 import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import androidx.lifecycle.lifecycleScope
-import com.linknest.app.widget.HomeWidgetRefresher
+import com.linknest.app.shortcut.ShortcutPublisher
+import com.linknest.app.startup.DeferredStartupCoordinator
+import com.linknest.core.data.worker.refreshHomeWidgets
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     @Inject
-    lateinit var homeWidgetRefresher: HomeWidgetRefresher
+    lateinit var shortcutPublisher: ShortcutPublisher
 
     @Inject
-    lateinit var shortcutPublisher: com.linknest.app.shortcut.ShortcutPublisher
+    lateinit var deferredStartupCoordinator: DeferredStartupCoordinator
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         enableEdgeToEdge(
-            statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        // Recents replays the intent of a finished task; a share or widget link must not run a second time.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) {
+            intent = Intent(this, MainActivity::class.java)
+        }
+        deferredStartupCoordinator.start()
         if (savedInstanceState == null) shortcutPublisher.reportActivation(intent)
         setContent {
             LinkNestApp()
@@ -41,10 +47,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
     }
 
-    override fun onResume() {
-        super.onResume()
-        lifecycleScope.launch(Dispatchers.IO) {
-            homeWidgetRefresher.refreshAll()
-        }
+    override fun onStop() {
+        super.onStop()
+        // Most changes happen on screen; a restore and the icon worker refresh the widgets themselves.
+        refreshHomeWidgets(this)
     }
 }

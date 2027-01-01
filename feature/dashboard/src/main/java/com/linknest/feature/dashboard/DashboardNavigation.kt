@@ -6,11 +6,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
 
-const val DASHBOARD_ROUTE = "dashboard"
-const val DASHBOARD_CATEGORY_ID_ARG = "categoryId"
-const val DASHBOARD_WEBSITE_ID_ARG = "websiteId"
-private const val DASHBOARD_ROUTE_PATTERN =
-    "$DASHBOARD_ROUTE?$DASHBOARD_CATEGORY_ID_ARG={$DASHBOARD_CATEGORY_ID_ARG}&$DASHBOARD_WEBSITE_ID_ARG={$DASHBOARD_WEBSITE_ID_ARG}"
+internal const val DASHBOARD_CATEGORY_ID_ARG = "categoryId"
+// Not "websiteId": a website-edit deep link carries that name and would open the site underneath the editor.
+internal const val DASHBOARD_WEBSITE_ID_ARG = "openWebsiteId"
+const val DASHBOARD_ROUTE_PATTERN =
+    "dashboard?$DASHBOARD_CATEGORY_ID_ARG={$DASHBOARD_CATEGORY_ID_ARG}&$DASHBOARD_WEBSITE_ID_ARG={$DASHBOARD_WEBSITE_ID_ARG}"
 
 fun NavGraphBuilder.dashboardScreen(
     onAddWebsite: () -> Unit,

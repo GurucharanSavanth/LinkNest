@@ -16,6 +16,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.linknest.app.widget.*
+import com.linknest.core.data.worker.refreshHomeWidgets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -26,7 +27,7 @@ import org.junit.Test
 
 @SdkSuppress(minSdkVersion = 29) // Shell permission adoption is unavailable on older APIs.
 class WidgetRefreshTest {
-    @Test fun resumeRefresh_updatesAllBoundWidgetTypesWithoutCrashing() {
+    @Test fun refreshAll_updatesAllBoundWidgetTypesWithoutCrashing() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val manager = AppWidgetManager.getInstance(context)
@@ -80,7 +81,7 @@ class WidgetRefreshTest {
             }
             instrumentation.waitForIdleSync()
             listening.set(true)
-            HomeWidgetRefresher(context).refreshAll()
+            refreshHomeWidgets(context)
             assertTrue("Not all widget providers delivered RemoteViews", latch.await(20, TimeUnit.SECONDS))
             instrumentation.waitForIdleSync()
             scenario.onActivity {

@@ -4,13 +4,11 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Transaction
 import androidx.room.Update
 import com.linknest.core.database.entity.WebsiteEntryEntity
 import com.linknest.core.database.model.DuplicateWebsiteRow
-import com.linknest.core.database.model.SearchWebsiteRow
 import com.linknest.core.model.HealthStatus
-import com.linknest.core.model.IconSource
+import com.linknest.core.model.WidgetLink
 
 @Dao
 interface WebsiteDao {
@@ -28,118 +26,40 @@ interface WebsiteDao {
 
     @Query(
         """
-        SELECT * FROM website_entries
-        WHERE last_opened_at IS NOT NULL
-        ORDER BY last_opened_at DESC, updated_at DESC
+        SELECT w.id AS websiteId, w.title AS title, w.normalized_url AS normalizedUrl
+        FROM website_entries w
+        INNER JOIN categories c ON c.id = w.category_id
+        WHERE c.is_archived = 0
+          AND w.is_pinned = 1
+        ORDER BY w.open_count DESC, c.sort_order ASC, w.sort_order ASC
         LIMIT :limit
         """,
     )
-    suspend fun getRecentEntries(limit: Int): List<WebsiteEntryEntity>
+    suspend fun getPinnedLinks(limit: Int): List<WidgetLink>
 
     @Query(
         """
-        SELECT * FROM website_entries
-        WHERE open_count > 0
-        ORDER BY open_count DESC, COALESCE(last_opened_at, 0) DESC, updated_at DESC
+        SELECT w.id AS websiteId, w.title AS title, w.normalized_url AS normalizedUrl
+        FROM website_entries w
+        INNER JOIN categories c ON c.id = w.category_id
+        WHERE c.is_archived = 0
+          AND w.last_opened_at IS NOT NULL
+        ORDER BY w.last_opened_at DESC
         LIMIT :limit
         """,
     )
-    suspend fun getMostUsedEntries(limit: Int): List<WebsiteEntryEntity>
-
-    @Query(
-        """
-        SELECT * FROM website_entries
-        WHERE health_status IN ('BLOCKED', 'LOGIN_REQUIRED', 'REDIRECTED', 'DNS_FAILED', 'SSL_ISSUE', 'DEAD', 'TIMEOUT')
-           OR follow_up_status != 'NONE'
-        ORDER BY COALESCE(revisit_at, last_checked_at, last_opened_at, updated_at) DESC
-        LIMIT :limit
-        """,
-    )
-    suspend fun getNeedsAttentionEntries(limit: Int): List<WebsiteEntryEntity>
-
-    @Query(
-        """
-        SELECT * FROM website_entries w
-        WHERE w.normalized_url IN (
-            SELECT normalized_url
-            FROM website_entries
-            GROUP BY normalized_url
-            HAVING COUNT(*) > 1
-        )
-           OR (
-                w.final_url IS NOT NULL AND w.final_url IN (
-                    SELECT final_url
-                    FROM website_entries
-                    WHERE final_url IS NOT NULL
-                    GROUP BY final_url
-                    HAVING COUNT(*) > 1
-                )
-            )
-           OR EXISTS (
-                SELECT 1
-                FROM website_entries w2
-                WHERE w2.id != w.id
-                  AND w2.domain = w.domain
-                  AND LOWER(w2.title) = LOWER(w.title)
-            )
-        ORDER BY updated_at DESC, id DESC
-        LIMIT :limit
-        """,
-    )
-    suspend fun getPotentialDuplicateEntries(limit: Int): List<WebsiteEntryEntity>
-
-    @Query(
-        """
-        SELECT * FROM website_entries w
-        WHERE COALESCE(TRIM(w.reason_saved), '') = ''
-          AND COALESCE(TRIM(w.note), '') = ''
-          AND w.is_pinned = 0
-          AND NOT EXISTS (
-              SELECT 1 FROM website_tag_cross_ref wt
-              WHERE wt.website_id = w.id
-          )
-        ORDER BY created_at DESC
-        LIMIT :limit
-        """,
-    )
-    suspend fun getUnsortedEntries(limit: Int): List<WebsiteEntryEntity>
-
-    @Query(
-        """
-        SELECT * FROM website_entries
-        ORDER BY created_at DESC, id DESC
-        LIMIT :limit
-        """,
-    )
-    suspend fun getLastImportedEntries(limit: Int): List<WebsiteEntryEntity>
-
-    @Query(
-        """
-        SELECT * FROM website_entries
-        WHERE normalized_url = :normalizedUrl
-        ORDER BY updated_at DESC, id DESC
-        LIMIT 1
-        """,
-    )
-    suspend fun getByNormalizedUrl(normalizedUrl: String): WebsiteEntryEntity?
-
-    @Query(
-        """
-        SELECT * FROM website_entries
-        WHERE category_id = :categoryId
-        ORDER BY sort_order ASC, title COLLATE NOCASE ASC
-        """,
-    )
-    suspend fun getWebsitesByCategory(categoryId: Long): List<WebsiteEntryEntity>
+    suspend fun getRecentLinks(limit: Int): List<WidgetLink>
 
     @Query("SELECT COALESCE(MAX(sort_order), -1) FROM website_entries WHERE category_id = :categoryId")
     suspend fun maxSortOrderInCategory(categoryId: Long): Int
 
+    /** An icon_cache row, even one without a file, means the link already had its one attempt. */
     @Query(
         """
         SELECT * FROM website_entries
-        WHERE last_checked_at IS NULL OR last_checked_at < :staleBefore
-        ORDER BY COALESCE(last_checked_at, 0) ASC
+        WHERE updated_at < :staleBefore
+          AND NOT EXISTS (SELECT 1 FROM icon_cache WHERE icon_cache.website_id = website_entries.id)
+        ORDER BY updated_at ASC
         LIMIT :limit
         """,
     )
@@ -151,9 +71,13 @@ interface WebsiteDao {
     @Query(
         """
         SELECT * FROM website_entries
-        WHERE last_checked_at IS NULL
-           OR last_checked_at < :staleBefore
-           OR health_status IN ('UNKNOWN', 'TIMEOUT', 'REDIRECTED', 'BLOCKED', 'LOGIN_REQUIRED', 'DNS_FAILED', 'SSL_ISSUE')
+        WHERE (
+                last_checked_at IS NULL
+                OR last_checked_at < :staleBefore
+                OR health_status IN ('UNKNOWN', 'TIMEOUT', 'REDIRECTED', 'BLOCKED', 'LOGIN_REQUIRED', 'DNS_FAILED', 'SSL_ISSUE')
+            )
+            AND normalized_url LIKE 'https://%'
+            AND category_id IN (SELECT id FROM categories WHERE is_archived = 0)
         ORDER BY COALESCE(last_checked_at, 0) ASC
         LIMIT :limit
         """,
@@ -163,41 +87,19 @@ interface WebsiteDao {
         limit: Int,
     ): List<WebsiteEntryEntity>
 
-    @Query(
-        """
-        UPDATE website_entries
-        SET title = :title,
-            canonical_url = :canonicalUrl,
-            final_url = :finalUrl,
-            og_image_url = :ogImageUrl,
-            favicon_url = :faviconUrl,
-            chosen_icon_source = :chosenIconSource,
-            last_checked_at = :lastCheckedAt,
-            health_status = :healthStatus,
-            updated_at = :updatedAt
-        WHERE id = :websiteId
-        """,
-    )
-    suspend fun updateMetadata(
-        websiteId: Long,
-        title: String,
-        canonicalUrl: String?,
-        finalUrl: String?,
-        ogImageUrl: String?,
-        faviconUrl: String?,
-        chosenIconSource: IconSource,
-        lastCheckedAt: Long,
-        healthStatus: HealthStatus,
-        updatedAt: Long,
-    )
+    @Query("UPDATE website_entries SET health_check_claimed = 1 WHERE id IN (:websiteIds)")
+    suspend fun claimForHealthCheck(websiteIds: List<Long>)
 
+    /** Writes only to a row that is still claimed, see [WebsiteEntryEntity.healthCheckClaimed]. */
     @Query(
         """
         UPDATE website_entries
         SET health_status = :healthStatus,
             last_checked_at = :lastCheckedAt,
+            health_check_claimed = 0,
             updated_at = :updatedAt
         WHERE id = :websiteId
+          AND health_check_claimed = 1
         """,
     )
     suspend fun updateHealthStatus(
@@ -258,7 +160,7 @@ interface WebsiteDao {
     @Query("DELETE FROM website_entries")
     suspend fun deleteAllWebsites()
 
-    @Transaction
+    /** A title that only repeats the domain is a placeholder, so it identifies nothing. */
     @Query(
         """
         SELECT
@@ -266,60 +168,6 @@ interface WebsiteDao {
             w.category_id AS categoryId,
             c.name AS categoryName,
             w.title AS title,
-            w.domain AS domain,
-            w.normalized_url AS normalizedUrl,
-            w.final_url AS finalUrl,
-            w.favicon_url AS faviconUrl,
-            w.og_image_url AS ogImageUrl,
-            w.chosen_icon_source AS chosenIconSource,
-            w.custom_icon_uri AS customIconUri,
-            w.emoji_icon AS emojiIcon,
-            ic.local_uri AS cachedIconUri,
-            w.health_status AS healthStatus,
-            w.priority AS priority,
-            w.follow_up_status AS followUpStatus,
-            COALESCE(GROUP_CONCAT(DISTINCT t.name), '') AS tagNames,
-            TRIM(
-                (CASE WHEN LOWER(w.title) LIKE :queryLike THEN 'title|' ELSE '' END) ||
-                (CASE WHEN LOWER(w.domain) LIKE :queryLike THEN 'domain|' ELSE '' END) ||
-                (CASE WHEN LOWER(w.normalized_url) LIKE :queryLike THEN 'url|' ELSE '' END) ||
-                (CASE WHEN LOWER(COALESCE(w.final_url, '')) LIKE :queryLike THEN 'final|' ELSE '' END) ||
-                (CASE WHEN LOWER(c.name) LIKE :queryLike THEN 'category|' ELSE '' END) ||
-                (CASE WHEN LOWER(COALESCE(t.name, '')) LIKE :queryLike THEN 'tag|' ELSE '' END),
-                '|'
-            ) AS matchedFields
-        FROM website_entries w
-        INNER JOIN categories c ON c.id = w.category_id
-        LEFT JOIN icon_cache ic ON ic.website_id = w.id
-        LEFT JOIN website_tag_cross_ref wt ON wt.website_id = w.id
-        LEFT JOIN tags t ON t.id = wt.tag_id
-        WHERE c.is_archived = 0
-          AND (
-              LOWER(w.title) LIKE :queryLike OR
-              LOWER(w.domain) LIKE :queryLike OR
-              LOWER(w.normalized_url) LIKE :queryLike OR
-              LOWER(COALESCE(w.final_url, '')) LIKE :queryLike OR
-              LOWER(c.name) LIKE :queryLike OR
-              LOWER(COALESCE(t.name, '')) LIKE :queryLike
-          )
-        GROUP BY w.id
-        ORDER BY w.is_pinned DESC, w.open_count DESC, w.updated_at DESC
-        LIMIT :limit
-        """,
-    )
-    suspend fun searchWebsites(
-        queryLike: String,
-        limit: Int,
-    ): List<SearchWebsiteRow>
-
-    @Query(
-        """
-        SELECT
-            w.id AS websiteId,
-            w.category_id AS categoryId,
-            c.name AS categoryName,
-            w.title AS title,
-            w.canonical_url AS canonicalUrl,
             w.normalized_url AS normalizedUrl,
             w.final_url AS finalUrl,
             w.domain AS domain
@@ -333,9 +181,13 @@ interface WebsiteDao {
                 w.canonical_url = :finalUrl OR
                 w.normalized_url = :finalUrl
            ))
-           OR (w.domain = :domain AND LOWER(w.title) = LOWER(:title))
+           OR (
+                w.domain = :domain
+                AND LOWER(w.title) = LOWER(:title)
+                AND LOWER(:title) != LOWER(:domain)
+           )
           )
-        ORDER BY w.updated_at DESC, w.id DESC
+        ORDER BY (w.normalized_url = :normalizedUrl) DESC, w.id DESC
         LIMIT 12
         """,
     )
@@ -346,61 +198,4 @@ interface WebsiteDao {
         title: String,
         excludeId: Long? = null,
     ): List<DuplicateWebsiteRow>
-
-    @Query(
-        """
-        SELECT COUNT(*)
-        FROM website_entries
-        WHERE health_status IN ('DEAD', 'TIMEOUT', 'DNS_FAILED', 'SSL_ISSUE')
-        """,
-    )
-    suspend fun countBrokenLinks(): Int
-
-    @Query(
-        """
-        SELECT COUNT(*)
-        FROM website_entries w
-        WHERE COALESCE(TRIM(w.reason_saved), '') = ''
-          AND COALESCE(TRIM(w.note), '') = ''
-          AND w.is_pinned = 0
-          AND NOT EXISTS (
-              SELECT 1 FROM website_tag_cross_ref wt
-              WHERE wt.website_id = w.id
-          )
-        """,
-    )
-    suspend fun countUnsortedEntries(): Int
-
-    @Query("SELECT MAX(last_checked_at) FROM website_entries")
-    suspend fun getLatestHealthCheckTimestamp(): Long?
-
-    @Query(
-        """
-        SELECT COUNT(*)
-        FROM website_entries w
-        WHERE w.normalized_url IN (
-            SELECT normalized_url
-            FROM website_entries
-            GROUP BY normalized_url
-            HAVING COUNT(*) > 1
-        )
-        OR (
-            w.final_url IS NOT NULL AND w.final_url IN (
-                SELECT final_url
-                FROM website_entries
-                WHERE final_url IS NOT NULL
-                GROUP BY final_url
-                HAVING COUNT(*) > 1
-            )
-        )
-        OR EXISTS (
-            SELECT 1
-            FROM website_entries w2
-            WHERE w2.id != w.id
-              AND w2.domain = w.domain
-              AND LOWER(w2.title) = LOWER(w.title)
-        )
-        """,
-    )
-    suspend fun countPotentialDuplicates(): Int
 }

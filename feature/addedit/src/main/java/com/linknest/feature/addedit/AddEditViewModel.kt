@@ -1,69 +1,75 @@
 package com.linknest.feature.addedit
 
+import android.content.ClipboardManager
 import android.content.Context
+import android.os.Bundle
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.linknest.core.action.ActionResult
-import com.linknest.core.action.action.NormalizeUrlAction
-import com.linknest.core.action.action.SuggestCategoryAction
 import com.linknest.core.action.model.AddWebsitePipelineInput
-import com.linknest.core.action.model.SuggestCategoryInput
 import com.linknest.core.action.pipeline.AddWebsitePipeline
-import com.linknest.core.data.usecase.AddTagUseCase
 import com.linknest.core.data.usecase.CreateCategoryUseCase
-import com.linknest.core.data.usecase.FilterByTagUseCase
+import com.linknest.core.data.usecase.FetchMetadataPreviewUseCase
 import com.linknest.core.data.usecase.GetWebsiteUseCase
 import com.linknest.core.data.usecase.ObserveSelectableCategoriesUseCase
 import com.linknest.core.data.usecase.ObserveTagsUseCase
-import com.linknest.core.model.AddWebsitePhase
+import com.linknest.core.data.usecase.SuggestCategoryUseCase
 import com.linknest.core.model.CategoryDraft
 import com.linknest.core.model.CategorySuggestion
-import com.linknest.core.model.DuplicateCheckResult
 import com.linknest.core.model.DuplicateDecision
+import com.linknest.core.model.DuplicateMatch
 import com.linknest.core.model.FollowUpStatus
 import com.linknest.core.model.MetadataPreview
 import com.linknest.core.model.SelectableCategory
-import com.linknest.core.model.SmartCaptureResult
 import com.linknest.core.model.TagModel
 import com.linknest.core.model.WebsitePriority
+import com.linknest.core.network.UrlNormalizer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import javax.inject.Inject
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-@androidx.compose.runtime.Stable
+private const val DRAFT_KEY = "draft"
+private const val URL_SETTLE_MILLIS = 1_000L
+private const val MAX_OFFERED_TAGS = 12
+
+// A started save must finish even when another share or a widget replaces the screen.
+private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+@Stable
 data class AddEditUiState(
     val existingWebsiteId: Long? = null,
     val rawUrl: String = "",
+    /** The stored title or what the user typed. Null while the field simply follows the page title. */
+    val title: String? = null,
     val categories: List<SelectableCategory> = emptyList(),
     val selectedCategoryId: Long? = null,
     val suggestedCategory: CategorySuggestion? = null,
     val metadataPreview: MetadataPreview? = null,
-    val smartCapture: SmartCaptureResult? = null,
-    val duplicateCheck: DuplicateCheckResult? = null,
-    val awaitingDuplicateDecision: Boolean = false,
+    /** The saved website a new link collides with, until the user decides how to continue. */
+    val pendingDuplicate: DuplicateMatch? = null,
     val availableTags: List<TagModel> = emptyList(),
     val selectedTags: List<String> = emptyList(),
     val tagDraft: String = "",
-    val tagSuggestions: List<TagModel> = emptyList(),
     val note: String = "",
     val reasonSaved: String = "",
     val sourceLabel: String = "",
     val customLabel: String = "",
-    val revisitDateInput: String = "",
+    val revisitAt: Long? = null,
     val priority: WebsitePriority = WebsitePriority.NORMAL,
     val followUpStatus: FollowUpStatus = FollowUpStatus.NONE,
     // Preserved from existing website — not editable in this screen, kept to prevent data loss on save
@@ -71,7 +77,6 @@ data class AddEditUiState(
     val emojiIcon: String? = null,
     val customIconUri: String? = null,
     val tileSizeDp: Int? = null,
-    val phase: AddWebsitePhase = AddWebsitePhase.IDLE,
     val isSubmitting: Boolean = false,
     val saveCompleted: Boolean = false,
     val userMessage: String? = null,
@@ -80,35 +85,49 @@ data class AddEditUiState(
     val isEditMode: Boolean
         get() = existingWebsiteId != null
 
-    @get:androidx.annotation.StringRes
-    val phaseLabelResource: Int?
-        get() = when (phase) {
-            AddWebsitePhase.IDLE -> null
-            AddWebsitePhase.SECURING_URL -> R.string.addedit_phase_securing_url
-            AddWebsitePhase.INSPECTING_WEBSITE -> R.string.addedit_phase_inspecting_website
-            AddWebsitePhase.SUGGESTING_CATEGORY -> R.string.addedit_phase_suggesting_category
-            AddWebsitePhase.RUNNING_SMART_CAPTURE -> R.string.addedit_phase_running_smart_capture
-            AddWebsitePhase.REVIEWING_DUPLICATES -> R.string.addedit_phase_reviewing_duplicates
-            AddWebsitePhase.RESOLVING_ICON -> R.string.addedit_phase_resolving_icon
-            AddWebsitePhase.SAVING -> R.string.addedit_phase_saving
-            AddWebsitePhase.SUCCESS -> R.string.addedit_phase_success
-        }
+    /** A title equal to the domain only stands in for a page that could not be read. */
+    val titleText: String
+        get() = title ?: metadataPreview
+            ?.takeUnless { it.title.equals(it.domain, ignoreCase = true) }
+            ?.title.orEmpty()
+
+    /** Existing tags that match the typed text, or the most used ones while nothing is typed. */
+    val offeredTags: List<TagModel>
+        get() = availableTags
+            .filter { tag ->
+                tag.name.contains(tagDraft.trim(), ignoreCase = true) &&
+                    selectedTags.none { it.equals(tag.name, ignoreCase = true) }
+            }
+            .take(MAX_OFFERED_TAGS)
+
+    val revisitDate: LocalDate?
+        get() = revisitAt?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+
+    /** True when any of the rarely used fields behind "More details" has a value. */
+    val hasDetails: Boolean
+        get() = reasonSaved.isNotBlank() ||
+            sourceLabel.isNotBlank() ||
+            customLabel.isNotBlank() ||
+            priority != WebsitePriority.NORMAL ||
+            followUpStatus != FollowUpStatus.NONE ||
+            revisitAt != null
 }
 
 private data class AddEditFormSnapshot(
     val rawUrl: String,
+    val title: String,
     val selectedCategoryId: Long?,
     val selectedTags: List<String>,
+    val tagDraft: String,
     val note: String,
     val reasonSaved: String,
     val sourceLabel: String,
     val customLabel: String,
-    val revisitDateInput: String,
+    val revisitAt: Long?,
     val priority: WebsitePriority,
     val followUpStatus: FollowUpStatus,
 )
 
-@OptIn(FlowPreview::class)
 @HiltViewModel
 class AddEditViewModel @Inject constructor(
     private val savedStateHandle: SavedStateHandle,
@@ -116,16 +135,13 @@ class AddEditViewModel @Inject constructor(
     observeTagsUseCase: ObserveTagsUseCase,
     private val getWebsiteUseCase: GetWebsiteUseCase,
     private val createCategoryUseCase: CreateCategoryUseCase,
-    private val addTagUseCase: AddTagUseCase,
-    private val filterByTagUseCase: FilterByTagUseCase,
-    private val normalizeUrlAction: NormalizeUrlAction,
-    private val suggestCategoryAction: SuggestCategoryAction,
+    private val suggestCategoryUseCase: SuggestCategoryUseCase,
+    private val fetchMetadataPreviewUseCase: FetchMetadataPreviewUseCase,
+    private val urlNormalizer: UrlNormalizer,
     private val addWebsitePipeline: AddWebsitePipeline,
     @param:ApplicationContext private val context: Context,
 ) : ViewModel() {
     private val existingWebsiteId = savedStateHandle.get<Long>(ADD_EDIT_WEBSITE_ID_ARG)?.takeIf { it > 0L }
-    private val urlFlow = MutableStateFlow(savedStateHandle.get<String>(ADD_EDIT_URL_ARG).orEmpty())
-    private val tagDraftFlow = MutableStateFlow("")
     private val _uiState = MutableStateFlow(
         AddEditUiState(
             existingWebsiteId = existingWebsiteId,
@@ -133,23 +149,24 @@ class AddEditViewModel @Inject constructor(
         ),
     )
     private var baselineSnapshot = _uiState.value.toFormSnapshot()
+    private var categoryChosen = savedStateHandle.get<Bundle>(DRAFT_KEY)?.containsKey("category") == true
+    private var urlJob: Job? = null
+    private var saveJob: Job? = null
     val uiState: StateFlow<AddEditUiState> = _uiState.asStateFlow()
 
     init {
-        _uiState.value = restoreDraft(_uiState.value)
+        if (existingWebsiteId == null) {
+            _uiState.update(::restoreDraft)
+            inspectUrl()
+        } else {
+            viewModelScope.launch { loadWebsite(existingWebsiteId) }
+        }
 
         viewModelScope.launch {
             observeSelectableCategoriesUseCase().collect { categories ->
-                val current = uiState.value
-                val selectedCategoryId = current.selectedCategoryId ?: categories.firstOrNull()?.id
-                if (!current.isEditMode && current.selectedCategoryId == null &&
-                    baselineSnapshot.selectedCategoryId == null && current.toFormSnapshot() == baselineSnapshot
-                ) {
-                    baselineSnapshot = baselineSnapshot.copy(selectedCategoryId = selectedCategoryId)
-                }
-                _uiState.update { state ->
-                    state.copy(categories = categories, selectedCategoryId = selectedCategoryId)
-                        .withUnsavedChanges(::computeHasUnsavedChangesFor)
+                _uiState.update { it.copy(categories = categories) }
+                if (existingWebsiteId == null && uiState.value.selectedCategoryId == null) {
+                    autoSelectCategory(categories.firstOrNull()?.id)
                 }
             }
         }
@@ -159,111 +176,56 @@ class AddEditViewModel @Inject constructor(
                 _uiState.update { it.copy(availableTags = tags) }
             }
         }
+    }
 
-        urlFlow
-            .debounce(300)
-            .distinctUntilChanged()
-            .onEach(::updateSuggestion)
-            .launchIn(viewModelScope)
+    fun onUrlChanged(rawUrl: String) {
+        updateFormState {
+            // While editing, undoing a typo must not lose the stored title. Saving ignores a preview of another URL.
+            it.copy(rawUrl = rawUrl, metadataPreview = if (it.isEditMode) it.metadataPreview else null)
+        }
+        inspectUrl(settleMillis = URL_SETTLE_MILLIS)
+    }
 
-        tagDraftFlow
-            .debounce(180)
-            .distinctUntilChanged()
-            .onEach(::updateTagSuggestions)
-            .launchIn(viewModelScope)
+    /** Android tells the user about every clipboard read, so this happens only on request. */
+    fun onPasteUrl() {
+        val line = context.getSystemService(ClipboardManager::class.java).primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.text?.firstTextLine()
+        if (line == null) {
+            _uiState.update { it.copy(userMessage = context.getString(R.string.addedit_paste_empty)) }
+        } else {
+            onUrlChanged(line)
+            inspectUrl() // A pasted address is complete, so there is no typing pause to wait for.
+        }
+    }
 
-        if (existingWebsiteId != null) {
-            viewModelScope.launch {
-                val website = getWebsiteUseCase(existingWebsiteId)
-                if (website == null) {
-                    // The edit target was deleted (e.g. stale deep link / widget). Don't silently
-                    // fall back to a blank Add form — tell the user and close the screen.
-                    _uiState.update {
-                        it.copy(userMessage = context.getString(R.string.addedit_missing_website), saveCompleted = true)
-                    }
-                    return@launch
-                }
-                run {
-                    val loadedState = _uiState.value.copy(
-                        rawUrl = website.normalizedUrl,
-                        selectedCategoryId = website.categoryId,
-                        selectedTags = website.tagNames,
-                        note = website.note.orEmpty(),
-                        reasonSaved = website.reasonSaved.orEmpty(),
-                        sourceLabel = website.sourceLabel.orEmpty(),
-                        customLabel = website.customLabel.orEmpty(),
-                        revisitDateInput = website.revisitAt?.let(::formatEpochDay).orEmpty(),
-                        priority = website.priority,
-                        followUpStatus = website.followUpStatus,
-                        isPinned = website.isPinned,
-                        emojiIcon = website.emojiIcon,
-                        customIconUri = website.customIconUri,
-                        tileSizeDp = website.tileSizeDp,
-                        metadataPreview = MetadataPreview(
-                            title = website.title,
-                            normalizedUrl = website.normalizedUrl,
-                            canonicalUrl = website.canonicalUrl,
-                            finalUrl = website.finalUrl,
-                            domain = website.domain,
-                            ogImageUrl = website.ogImageUrl,
-                            faviconUrl = website.faviconUrl,
-                            chosenIconSource = website.chosenIconSource,
-                        ),
-                    )
-                    baselineSnapshot = loadedState.toFormSnapshot()
-                    _uiState.value = restoreDraft(loadedState.copy(hasUnsavedChanges = false))
-                    urlFlow.value = website.normalizedUrl
+    fun onTitleChanged(title: String) {
+        updateFormState { it.copy(title = title) }
+    }
+
+    fun onCategorySelected(categoryId: Long) {
+        categoryChosen = true
+        updateFormState { it.copy(selectedCategoryId = categoryId) }
+    }
+
+    fun onCreateCategory(draft: CategoryDraft) {
+        viewModelScope.launch {
+            try {
+                val created = createCategoryUseCase(draft)
+                onCategorySelected(created.id)
+                _uiState.update { it.copy(userMessage = context.getString(R.string.addedit_category_created, created.name)) }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (exception: Exception) {
+                _uiState.update {
+                    it.copy(userMessage = exception.message ?: context.getString(R.string.addedit_category_failed))
                 }
             }
         }
     }
 
-    fun onUrlChanged(rawUrl: String) {
-        updateFormState {
-            it.copy(
-                rawUrl = rawUrl,
-                metadataPreview = null,
-                smartCapture = null,
-                duplicateCheck = null,
-                awaitingDuplicateDecision = false,
-                phase = AddWebsitePhase.IDLE,
-            )
-        }
-        urlFlow.value = rawUrl
-    }
-
-    fun onCategorySelected(categoryId: Long) {
-        updateFormState { it.copy(selectedCategoryId = categoryId) }
-    }
-
-    fun onUseSuggestedCategory() {
-        _uiState.value.suggestedCategory?.let { suggestion ->
-            updateFormState { it.copy(selectedCategoryId = suggestion.categoryId) }
-        }
-    }
-
-    fun onCreateCategory(draft: CategoryDraft) {
-        viewModelScope.launch {
-            runCatching { createCategoryUseCase(draft) }
-                .onSuccess { created ->
-                    updateFormState {
-                        it.copy(
-                            selectedCategoryId = created.id,
-                            userMessage = context.getString(R.string.addedit_category_created, created.name),
-                        )
-                    }
-                }
-                .onFailure { throwable ->
-                    _uiState.update {
-                        it.copy(userMessage = throwable.message ?: context.getString(R.string.addedit_category_failed))
-                    }
-                }
-        }
-    }
-
     fun onTagDraftChanged(tagDraft: String) {
-        _uiState.update { it.copy(tagDraft = tagDraft) }
-        tagDraftFlow.value = tagDraft
+        updateFormState { it.copy(tagDraft = tagDraft) }
     }
 
     fun onSelectTag(tagName: String) {
@@ -273,22 +235,7 @@ class AddEditViewModel @Inject constructor(
             state.copy(
                 selectedTags = (state.selectedTags + normalizedTag).distinctBy(String::lowercase),
                 tagDraft = "",
-                tagSuggestions = emptyList(),
             )
-        }
-        tagDraftFlow.value = ""
-    }
-
-    fun onCreateTag() {
-        val tagDraft = uiState.value.tagDraft.trim()
-        if (tagDraft.isBlank()) return
-        viewModelScope.launch {
-            val resolvedTag = addTagUseCase(tagDraft)
-            if (resolvedTag == null) {
-                _uiState.update { it.copy(userMessage = context.getString(R.string.addedit_tag_failed)) }
-                return@launch
-            }
-            onSelectTag(resolvedTag.name)
         }
     }
 
@@ -324,8 +271,10 @@ class AddEditViewModel @Inject constructor(
         updateFormState { it.copy(followUpStatus = status) }
     }
 
-    fun onRevisitDateChanged(value: String) {
-        updateFormState { it.copy(revisitDateInput = value) }
+    fun onRevisitDateChanged(date: LocalDate?) {
+        updateFormState {
+            it.copy(revisitAt = date?.atStartOfDay(ZoneId.systemDefault())?.toInstant()?.toEpochMilli())
+        }
     }
 
     fun onSubmit() {
@@ -333,7 +282,12 @@ class AddEditViewModel @Inject constructor(
     }
 
     fun onResolveDuplicate(decision: DuplicateDecision) {
-        submitWithDecision(decision)
+        _uiState.update { it.copy(pendingDuplicate = null) }
+        if (decision != DuplicateDecision.CANCEL_SAVE) submitWithDecision(decision)
+    }
+
+    fun onDiscard() {
+        saveJob?.cancel()
     }
 
     fun onSaveCompletedConsumed() {
@@ -344,44 +298,112 @@ class AddEditViewModel @Inject constructor(
         _uiState.update { it.copy(userMessage = null) }
     }
 
+    private suspend fun loadWebsite(websiteId: Long) {
+        val website = getWebsiteUseCase(websiteId)
+        if (website == null) {
+            // The edit target was deleted (e.g. stale deep link / widget). Don't silently
+            // fall back to a blank Add form — tell the user and close the screen.
+            _uiState.update {
+                it.copy(userMessage = context.getString(R.string.addedit_missing_website), saveCompleted = true)
+            }
+            return
+        }
+        val loadedState = _uiState.value.copy(
+            rawUrl = website.normalizedUrl,
+            title = website.title.takeUnless { it.equals(website.domain, ignoreCase = true) },
+            selectedCategoryId = website.categoryId,
+            selectedTags = website.tagNames,
+            note = website.note.orEmpty(),
+            reasonSaved = website.reasonSaved.orEmpty(),
+            sourceLabel = website.sourceLabel.orEmpty(),
+            customLabel = website.customLabel.orEmpty(),
+            revisitAt = website.revisitAt,
+            priority = website.priority,
+            followUpStatus = website.followUpStatus,
+            isPinned = website.isPinned,
+            emojiIcon = website.emojiIcon,
+            customIconUri = website.customIconUri,
+            tileSizeDp = website.tileSizeDp,
+            metadataPreview = MetadataPreview(
+                title = website.title,
+                normalizedUrl = website.normalizedUrl,
+                canonicalUrl = website.canonicalUrl,
+                finalUrl = website.finalUrl,
+                domain = website.domain,
+                ogImageUrl = website.ogImageUrl,
+                faviconUrl = website.faviconUrl,
+                chosenIconSource = website.chosenIconSource,
+            ),
+            hasUnsavedChanges = false,
+        )
+        baselineSnapshot = loadedState.toFormSnapshot()
+        _uiState.value = restoreDraft(loadedState)
+        inspectUrl()
+    }
+
+    /** Suggests a category and, for a new link, reads the page title, so both are visible before the user taps Save. */
+    private fun inspectUrl(settleMillis: Long = 0L) {
+        urlJob?.cancel()
+        urlJob = viewModelScope.launch {
+            delay(settleMillis)
+            val rawUrl = uiState.value.rawUrl
+            val domain = urlNormalizer.normalize(rawUrl).getOrNull()?.domain
+            updateSuggestion(domain)
+            if (domain == null || existingWebsiteId != null) return@launch
+            val preview = fetchMetadataPreviewUseCase(rawUrl).getOrNull() ?: return@launch
+            _uiState.update { it.copy(metadataPreview = preview) }
+            updateSuggestion(domain, pageTitle = preview.title)
+        }
+    }
+
+    private suspend fun updateSuggestion(domain: String?, pageTitle: String? = null) {
+        val suggestion = try {
+            domain?.let { suggestCategoryUseCase(it, pageTitle) }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            null // Only a hint: the form works without it.
+        }
+        _uiState.update { it.copy(suggestedCategory = suggestion) }
+        if (existingWebsiteId == null && !categoryChosen) {
+            autoSelectCategory(
+                suggestion?.takeIf { it.fromHistory }?.categoryId ?: uiState.value.categories.firstOrNull()?.id,
+            )
+        }
+    }
+
+    /** An automatic choice is never a user change, so the baseline moves with it. */
+    private fun autoSelectCategory(categoryId: Long?) {
+        baselineSnapshot = baselineSnapshot.copy(selectedCategoryId = categoryId)
+        _uiState.update { it.copy(selectedCategoryId = categoryId).withUnsavedChanges() }
+    }
+
     private fun submitWithDecision(decision: DuplicateDecision?) {
-        val state = uiState.value
-        if (state.isSubmitting) return
-        if (state.rawUrl.isBlank()) {
+        if (uiState.value.isSubmitting) return
+        if (uiState.value.rawUrl.isBlank()) {
             _uiState.update { it.copy(userMessage = context.getString(R.string.addedit_url_required)) }
             return
         }
 
-        val revisitAt = parseRevisitDate(state.revisitDateInput)
-        if (state.revisitDateInput.isNotBlank() && revisitAt == null) {
-            _uiState.update {
-                it.copy(userMessage = context.getString(R.string.addedit_invalid_date))
-            }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isSubmitting = true,
-                    phase = AddWebsitePhase.SECURING_URL,
-                    userMessage = null,
-                    awaitingDuplicateDecision = false,
-                )
-            }
-            when (
-                val result = addWebsitePipeline(
+        _uiState.update { it.copy(isSubmitting = true, userMessage = null) }
+        saveJob = saveScope.launch {
+            try {
+                // The page is already on its way, so wait for it instead of fetching it twice.
+                urlJob?.join()
+                val state = uiState.value
+                val output = addWebsitePipeline(
                     AddWebsitePipelineInput(
                         existingWebsiteId = state.existingWebsiteId,
                         rawUrl = state.rawUrl,
+                        title = state.title?.trim()?.takeIf(String::isNotEmpty),
                         selectedCategoryId = state.selectedCategoryId,
                         preview = state.metadataPreview,
-                        tagNames = state.selectedTags,
+                        tagNames = state.selectedTags + state.tagDraft,
                         note = state.note.takeIf(String::isNotBlank),
                         reasonSaved = state.reasonSaved.takeIf(String::isNotBlank),
                         priority = state.priority,
                         followUpStatus = state.followUpStatus,
-                        revisitAt = revisitAt,
+                        revisitAt = state.revisitAt,
                         sourceLabel = state.sourceLabel.takeIf(String::isNotBlank),
                         customLabel = state.customLabel.takeIf(String::isNotBlank),
                         isPinned = state.isPinned,
@@ -390,163 +412,101 @@ class AddEditViewModel @Inject constructor(
                         tileSizeDp = state.tileSizeDp,
                         duplicateDecision = decision,
                     ),
-                    onPhaseChanged = { phase ->
-                        _uiState.update { current -> current.copy(phase = phase) }
-                    },
                 )
-            ) {
-                is ActionResult.Success -> handlePipelineResult(result.value, null)
-                is ActionResult.PartialSuccess -> handlePipelineResult(
-                    result.value,
-                    result.issues.joinToString("\n") { issue -> issue.message },
-                )
-                is ActionResult.Failure -> {
+                if (output.requiresDuplicateDecision) {
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,
-                            phase = AddWebsitePhase.IDLE,
-                            userMessage = result.issue.message,
+                            metadataPreview = output.metadataPreview,
+                            pendingDuplicate = output.duplicateCheck?.primaryMatch,
                         )
                     }
+                } else {
+                    savedStateHandle.remove<Bundle>(DRAFT_KEY)
+                    // A merge leaves the saved link in its own category.
+                    val categoryName = if (decision == DuplicateDecision.MERGE_METADATA) {
+                        output.duplicateCheck?.primaryMatch?.categoryName
+                    } else {
+                        state.categories.firstOrNull { it.id == state.selectedCategoryId }?.name
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            hasUnsavedChanges = false,
+                            saveCompleted = true,
+                            // In a long library the new link is rarely on screen afterwards.
+                            userMessage = output.warnings.joinToString("\n")
+                                .ifBlank { categoryName?.let { context.getString(R.string.addedit_saved, it) } },
+                        )
+                    }
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (exception: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        userMessage = exception.message ?: context.getString(R.string.addedit_save_failed),
+                    )
                 }
             }
         }
     }
 
-    private suspend fun updateSuggestion(rawUrl: String) {
-        if (rawUrl.isBlank()) {
-            _uiState.update { it.copy(suggestedCategory = null, smartCapture = null) }
-            return
-        }
-        val normalized = when (val result = normalizeUrlAction(rawUrl)) {
-            is ActionResult.Success -> result.value
-            is ActionResult.PartialSuccess -> result.value
-            is ActionResult.Failure -> {
-                _uiState.update { it.copy(suggestedCategory = null, smartCapture = null) }
-                return
-            }
-        }
-        when (val result = suggestCategoryAction(SuggestCategoryInput(domain = normalized.domain))) {
-            is ActionResult.Success -> applySuggestion(result.value)
-            is ActionResult.PartialSuccess -> applySuggestion(result.value)
-            is ActionResult.Failure -> _uiState.update { it.copy(suggestedCategory = null, smartCapture = null) }
-        }
-    }
-
-    private suspend fun updateTagSuggestions(query: String) {
-        val normalizedQuery = query.trim()
-        if (normalizedQuery.isBlank()) {
-            _uiState.update { it.copy(tagSuggestions = emptyList()) }
-            return
-        }
-        val suggestions = filterByTagUseCase(normalizedQuery)
-            .filterNot { suggestion ->
-                uiState.value.selectedTags.any { it.equals(suggestion.name, ignoreCase = true) }
-            }
-        _uiState.update { it.copy(tagSuggestions = suggestions) }
-    }
-
-    private fun applySuggestion(suggestion: CategorySuggestion?) {
-        _uiState.update { state ->
-            state.copy(
-                suggestedCategory = suggestion,
-                metadataPreview = state.metadataPreview?.copy(suggestedCategory = suggestion),
-            )
-        }
-    }
-
-    private suspend fun handlePipelineResult(
-        output: com.linknest.core.action.model.AddWebsitePipelineOutput,
-        userMessage: String?,
-    ) {
-        _uiState.update {
-            it.copy(
-                isSubmitting = false,
-                phase = if (output.requiresDuplicateDecision) AddWebsitePhase.REVIEWING_DUPLICATES else AddWebsitePhase.SUCCESS,
-                metadataPreview = output.metadataPreview,
-                suggestedCategory = output.categorySuggestion,
-                smartCapture = output.smartCapture,
-                duplicateCheck = output.duplicateCheck,
-                awaitingDuplicateDecision = output.requiresDuplicateDecision,
-                saveCompleted = false,
-                userMessage = userMessage,
-                hasUnsavedChanges = if (output.requiresDuplicateDecision) it.hasUnsavedChanges else false,
-            )
-        }
-        if (!output.requiresDuplicateDecision && output.wasPersisted) {
-            baselineSnapshot = _uiState.value.toFormSnapshot()
-        }
-        if (!output.requiresDuplicateDecision && output.wasPersisted) {
-            savedStateHandle.remove<android.os.Bundle>("draft")
-            _uiState.update { it.copy(saveCompleted = true) }
-        }
-    }
-
     private fun updateFormState(transform: (AddEditUiState) -> AddEditUiState) {
-        _uiState.update { current ->
-            transform(current).withUnsavedChanges(::computeHasUnsavedChangesFor)
-        }
+        // A running save no longer sees changes. And until the stored website is loaded, a change here
+        // would become a draft that blanks its fields.
+        if (uiState.value.isSubmitting || (uiState.value.isEditMode && uiState.value.metadataPreview == null)) return
+        _uiState.update { current -> transform(current).withUnsavedChanges() }
         val state = _uiState.value
-        savedStateHandle["draft"] = android.os.Bundle().apply {
+        savedStateHandle[DRAFT_KEY] = Bundle().apply {
             putString("url", state.rawUrl)
-            state.selectedCategoryId?.let { putLong("category", it) }
+            state.title?.let { putString("title", it) }
+            // An automatic category is worked out again after a restore.
+            if (categoryChosen) state.selectedCategoryId?.let { putLong("category", it) }
             putStringArrayList("tags", ArrayList(state.selectedTags))
+            putString("tagDraft", state.tagDraft)
             putString("note", state.note); putString("reason", state.reasonSaved)
             putString("source", state.sourceLabel); putString("label", state.customLabel)
-            putString("date", state.revisitDateInput)
+            state.revisitAt?.let { putLong("revisitAt", it) }
             putString("priority", state.priority.name); putString("followUp", state.followUpStatus.name)
         }
     }
 
     private fun restoreDraft(state: AddEditUiState): AddEditUiState {
-        val draft = savedStateHandle.get<android.os.Bundle>("draft") ?: return state
+        val draft = savedStateHandle.get<Bundle>(DRAFT_KEY) ?: return state
         return state.copy(
             rawUrl = draft.getString("url", state.rawUrl),
+            title = draft.getString("title"),
             selectedCategoryId = if (draft.containsKey("category")) draft.getLong("category") else state.selectedCategoryId,
             selectedTags = draft.getStringArrayList("tags") ?: state.selectedTags,
+            tagDraft = draft.getString("tagDraft", state.tagDraft),
             note = draft.getString("note", state.note), reasonSaved = draft.getString("reason", state.reasonSaved),
             sourceLabel = draft.getString("source", state.sourceLabel), customLabel = draft.getString("label", state.customLabel),
-            revisitDateInput = draft.getString("date", state.revisitDateInput),
+            revisitAt = if (draft.containsKey("revisitAt")) draft.getLong("revisitAt") else null,
             priority = runCatching { WebsitePriority.valueOf(draft.getString("priority").orEmpty()) }.getOrDefault(state.priority),
             followUpStatus = runCatching { FollowUpStatus.valueOf(draft.getString("followUp").orEmpty()) }.getOrDefault(state.followUpStatus),
             hasUnsavedChanges = true,
         )
     }
 
-    private fun computeHasUnsavedChangesFor(state: AddEditUiState): Boolean =
-        state.toFormSnapshot() != baselineSnapshot
-
-    private fun parseRevisitDate(raw: String): Long? {
-        val trimmed = raw.trim()
-        if (trimmed.isBlank()) return null
-        return runCatching {
-            LocalDate.parse(trimmed)
-                .atStartOfDay(ZoneId.systemDefault())
-                .toInstant()
-                .toEpochMilli()
-        }.getOrNull()
-    }
-
-    private fun formatEpochDay(epochMillis: Long): String =
-        Instant.ofEpochMilli(epochMillis)
-            .atZone(ZoneId.systemDefault())
-            .toLocalDate()
-            .toString()
+    private fun AddEditUiState.withUnsavedChanges(): AddEditUiState =
+        copy(hasUnsavedChanges = toFormSnapshot() != baselineSnapshot)
 }
+
+internal fun CharSequence.firstTextLine(): String? = lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
 
 private fun AddEditUiState.toFormSnapshot(): AddEditFormSnapshot = AddEditFormSnapshot(
     rawUrl = rawUrl.trim(),
+    title = title.orEmpty().trim(),
     selectedCategoryId = selectedCategoryId,
     selectedTags = selectedTags.sortedBy(String::lowercase),
+    tagDraft = tagDraft.trim(),
     note = note.trim(),
     reasonSaved = reasonSaved.trim(),
     sourceLabel = sourceLabel.trim(),
     customLabel = customLabel.trim(),
-    revisitDateInput = revisitDateInput.trim(),
+    revisitAt = revisitAt,
     priority = priority,
     followUpStatus = followUpStatus,
 )
-
-private fun AddEditUiState.withUnsavedChanges(
-    hasUnsavedChanges: (AddEditUiState) -> Boolean,
-): AddEditUiState = copy(hasUnsavedChanges = hasUnsavedChanges(this))

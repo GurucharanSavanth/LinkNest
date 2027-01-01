@@ -1,14 +1,17 @@
 package com.linknest.core.data.repository
 
 import androidx.room.withTransaction
+import com.linknest.core.data.backup.BACKUP_SCHEMA_VERSION
 import com.linknest.core.data.backup.BackupMediaStore
 import com.linknest.core.data.backup.BackupFileManager
+import com.linknest.core.data.backup.BackupSerializer
+import com.linknest.core.data.backup.validateBackup
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.linknest.core.data.model.BackupCategory
-import com.linknest.core.data.model.BackupIconCache
 import com.linknest.core.data.model.BackupIntegrityEvent
 import com.linknest.core.data.model.BackupPreferences
 import com.linknest.core.data.model.BackupRecentQuery
@@ -31,7 +34,6 @@ import com.linknest.core.database.dao.TagDao
 import com.linknest.core.database.dao.WebsiteDao
 import com.linknest.core.database.entity.CategoryEntity
 import com.linknest.core.database.entity.DomainCategoryMappingEntity
-import com.linknest.core.database.entity.IconCacheEntity
 import com.linknest.core.database.entity.IntegrityEventEntity
 import com.linknest.core.database.entity.RecentQueryEntity
 import com.linknest.core.database.entity.SavedFilterEntity
@@ -41,6 +43,8 @@ import com.linknest.core.database.entity.WebsiteTagCrossRefEntity
 import com.linknest.core.model.LayoutMode
 import com.linknest.core.model.TileDensityMode
 import com.linknest.core.model.UserPreferences
+import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.flow.first
 
@@ -57,173 +61,154 @@ class OfflineFirstBackupRepository @Inject constructor(
     private val integrityEventDao: IntegrityEventDao,
     private val recentQueryDao: RecentQueryDao,
     private val preferencesDataSource: LinkNestPreferencesDataSource,
-    private val searchIndexRepository: SearchIndexRepository,
     private val backupMediaStore: BackupMediaStore,
     private val backupFileManager: BackupFileManager,
 ) : BackupRepository {
     private val backupMutex = Mutex()
 
-    override suspend fun exportSnapshot(): BackupSnapshot = backupMutex.withLock { exportSnapshotUnlocked() }
-
-    override suspend fun reconcileRecovery(): List<com.linknest.core.data.model.RecoveryReconciliation> = backupMutex.withLock {
-        backupFileManager.reconcileRecovery(exportSnapshotUnlocked())
-    }
-
-    private suspend fun exportSnapshotUnlocked(): BackupSnapshot {
+    override suspend fun exportSnapshot(): BackupSnapshot = backupMutex.withLock {
         val preferences = preferencesDataSource.userPreferences.first()
-        val snapshot = database.withTransaction {
-            val categories = categoryDao.getAllCategories()
-            val websites = websiteDao.getAllWebsites()
-            val tags = tagDao.getAllTags()
-            val crossRefs = tagDao.getAllCrossRefs()
-            val mappings = mappingDao.getAllMappings()
-            val iconCache = iconCacheDao.getAll()
-            val savedFilters = savedFilterDao.getSavedFilters()
-            val events = integrityEventDao.getAllEvents()
-            val recentQueries = recentQueryDao.getAllRecentQueries()
-
-            BackupSnapshot(
-                schemaVersion = CURRENT_DATABASE_SCHEMA_VERSION,
-                exportedAt = System.currentTimeMillis(),
-                categories = categories.map { entity ->
-                    BackupCategory(
-                        id = entity.id,
-                        name = entity.name,
-                        colorHex = entity.colorHex,
-                        iconType = entity.iconType,
-                        iconValue = entity.iconValue,
-                        sortOrder = entity.sortOrder,
-                        isCollapsed = entity.isCollapsed,
-                        isArchived = entity.isArchived,
-                        createdAt = entity.createdAt,
-                        updatedAt = entity.updatedAt,
-                    )
-                },
-                websites = websites.map { entity ->
-                    BackupWebsite(
-                        id = entity.id,
-                        categoryId = entity.categoryId,
-                        title = entity.title,
-                        canonicalUrl = entity.canonicalUrl,
-                        finalUrl = entity.finalUrl,
-                        normalizedUrl = entity.normalizedUrl,
-                        domain = entity.domain,
-                        ogImageUrl = entity.ogImageUrl,
-                        faviconUrl = entity.faviconUrl,
-                        chosenIconSource = entity.chosenIconSource,
-                        customIconUri = entity.customIconUri,
-                        emojiIcon = entity.emojiIcon,
-                        tileSizeDp = entity.tileSizeDp,
-                        sortOrder = entity.sortOrder,
-                        isPinned = entity.isPinned,
-                        openCount = entity.openCount,
-                        lastOpenedAt = entity.lastOpenedAt,
-                        lastCheckedAt = entity.lastCheckedAt,
-                        healthStatus = entity.healthStatus,
-                        note = entity.note,
-                        reasonSaved = entity.reasonSaved,
-                        priority = entity.priority,
-                        followUpStatus = entity.followUpStatus,
-                        revisitAt = entity.revisitAt,
-                        sourceLabel = entity.sourceLabel,
-                        customLabel = entity.customLabel,
-                        createdAt = entity.createdAt,
-                        updatedAt = entity.updatedAt,
-                    )
-                },
-                tags = tags.map { entity -> BackupTag(id = entity.id, name = entity.name) },
-                websiteTags = crossRefs.map { crossRef ->
-                    BackupWebsiteTag(
-                        websiteId = crossRef.websiteId,
-                        tagId = crossRef.tagId,
-                    )
-                },
-                mappings = mappings.map { entity ->
-                    DomainCategoryMapping(
-                        domain = entity.domain,
-                        categoryId = entity.categoryId,
-                        usageCount = entity.usageCount,
-                        lastUsedAt = entity.lastUsedAt,
-                    )
-                },
-                savedFilters = savedFilters.map { filter ->
-                    BackupSavedFilter(
-                        id = filter.id,
-                        name = filter.name,
-                        specJson = filter.specJson,
-                        createdAt = filter.createdAt,
-                        updatedAt = filter.updatedAt,
-                    )
-                },
-                events = events.map { event ->
-                    BackupIntegrityEvent(
-                        id = event.id,
-                        type = event.type,
-                        title = event.title,
-                        summary = event.summary,
-                        successful = event.successful,
-                        createdAt = event.createdAt,
-                    )
-                },
-                iconCache = iconCache.map { icon ->
-                    BackupIconCache(
-                        id = icon.id,
-                        websiteId = icon.websiteId,
-                        sourceUrl = icon.sourceUrl,
-                        localUri = icon.localUri,
-                        contentHash = icon.contentHash,
-                        mimeType = icon.mimeType,
-                        etag = icon.etag,
-                        fetchedAt = icon.fetchedAt,
-                        updatedAt = icon.updatedAt,
-                    )
-                },
-                recentQueries = recentQueries.map { recentQuery ->
-                    BackupRecentQuery(
-                        id = recentQuery.id,
-                        query = recentQuery.query,
-                        useCount = recentQuery.useCount,
-                        lastUsedAt = recentQuery.lastUsedAt,
-                    )
-                },
-                preferences = BackupPreferences(
-                    layoutMode = preferences.layoutMode.name,
-                    tileSizeDp = preferences.tileSizeDp,
-                    tileDensityMode = preferences.tileDensityMode.name,
-                    backgroundHealthChecksEnabled = preferences.backgroundHealthChecksEnabled,
-                    encryptedBackupsEnabled = false,
-                ),
-            )
-        }
-        backupMediaStore.removeUnreferenced(snapshot.websites.mapNotNull { it.customIconUri }.toSet())
-        return backupMediaStore.attach(snapshot)
+        val snapshot = database.withTransaction { readLibrary(preferences) }
+        removeUnreferencedMedia(snapshot.websites.map { it.customIconUri })
+        backupMediaStore.attach(snapshot)
     }
 
-    override suspend fun importSnapshot(snapshot: BackupSnapshot, recoveryGeneration: String?): ImportSummary = backupMutex.withLock {
-        require(snapshot.schemaVersion <= CURRENT_DATABASE_SCHEMA_VERSION) {
-            "Backup schema version ${snapshot.schemaVersion} is newer than supported schema $CURRENT_DATABASE_SCHEMA_VERSION."
-        }
+    /** Call inside a transaction, so all tables belong to the same moment. */
+    private suspend fun readLibrary(preferences: UserPreferences): BackupSnapshot {
+        val categories = categoryDao.getAllCategories()
+        val websites = websiteDao.getAllWebsites()
+        val tags = tagDao.getAllTags()
+        val crossRefs = tagDao.getAllCrossRefs()
+        val mappings = mappingDao.getAllMappings()
+        val savedFilters = savedFilterDao.getSavedFilters()
+        val events = integrityEventDao.getAllEvents()
+        val recentQueries = recentQueryDao.getAllRecentQueries()
 
+        return BackupSnapshot(
+            schemaVersion = BACKUP_SCHEMA_VERSION,
+            appVersion = backupFileManager.appVersion,
+            exportedAt = System.currentTimeMillis(),
+            categories = categories.map { entity ->
+                BackupCategory(
+                    id = entity.id,
+                    name = entity.name,
+                    colorHex = entity.colorHex,
+                    iconType = entity.iconType,
+                    iconValue = entity.iconValue,
+                    sortOrder = entity.sortOrder,
+                    isCollapsed = entity.isCollapsed,
+                    isArchived = entity.isArchived,
+                    createdAt = entity.createdAt,
+                    updatedAt = entity.updatedAt,
+                )
+            },
+            websites = websites.map { entity ->
+                BackupWebsite(
+                    id = entity.id,
+                    categoryId = entity.categoryId,
+                    title = entity.title,
+                    canonicalUrl = entity.canonicalUrl,
+                    finalUrl = entity.finalUrl,
+                    normalizedUrl = entity.normalizedUrl,
+                    domain = entity.domain,
+                    ogImageUrl = entity.ogImageUrl,
+                    faviconUrl = entity.faviconUrl,
+                    chosenIconSource = entity.chosenIconSource,
+                    customIconUri = entity.customIconUri,
+                    emojiIcon = entity.emojiIcon,
+                    tileSizeDp = entity.tileSizeDp,
+                    sortOrder = entity.sortOrder,
+                    isPinned = entity.isPinned,
+                    openCount = entity.openCount,
+                    lastOpenedAt = entity.lastOpenedAt,
+                    lastCheckedAt = entity.lastCheckedAt,
+                    healthStatus = entity.healthStatus,
+                    note = entity.note,
+                    reasonSaved = entity.reasonSaved,
+                    priority = entity.priority,
+                    followUpStatus = entity.followUpStatus,
+                    revisitAt = entity.revisitAt,
+                    sourceLabel = entity.sourceLabel,
+                    customLabel = entity.customLabel,
+                    createdAt = entity.createdAt,
+                    updatedAt = entity.updatedAt,
+                )
+            },
+            tags = tags.map { entity -> BackupTag(id = entity.id, name = entity.name) },
+            websiteTags = crossRefs.map { crossRef ->
+                BackupWebsiteTag(
+                    websiteId = crossRef.websiteId,
+                    tagId = crossRef.tagId,
+                )
+            },
+            mappings = mappings.map { entity ->
+                DomainCategoryMapping(
+                    domain = entity.domain,
+                    categoryId = entity.categoryId,
+                    usageCount = entity.usageCount,
+                    lastUsedAt = entity.lastUsedAt,
+                )
+            },
+            savedFilters = savedFilters.map { filter ->
+                BackupSavedFilter(
+                    id = filter.id,
+                    name = filter.name,
+                    specJson = filter.specJson,
+                    createdAt = filter.createdAt,
+                    updatedAt = filter.updatedAt,
+                )
+            },
+            events = events.map { event ->
+                BackupIntegrityEvent(
+                    id = event.id,
+                    type = event.type,
+                    title = event.title,
+                    summary = event.summary,
+                    successful = event.successful,
+                    createdAt = event.createdAt,
+                )
+            },
+            recentQueries = recentQueries.map { recentQuery ->
+                BackupRecentQuery(
+                    id = recentQuery.id,
+                    query = recentQuery.query,
+                    useCount = recentQuery.useCount,
+                    lastUsedAt = recentQuery.lastUsedAt,
+                )
+            },
+            preferences = BackupPreferences(
+                layoutMode = preferences.layoutMode.name,
+                tileSizeDp = preferences.tileSizeDp,
+                tileDensityMode = preferences.tileDensityMode.name,
+                backgroundHealthChecksEnabled = preferences.backgroundHealthChecksEnabled,
+            ),
+        )
+    }
+
+    override suspend fun importSnapshot(snapshot: BackupSnapshot): ImportSummary = backupMutex.withLock {
+        validateBackup(snapshot)
+        // Room returns from a cancelled transaction before it has ended, so it might still commit after the
+        // recovery copy was discarded. A restore that has started therefore always runs to its end.
+        withContext(NonCancellable) { replaceLibrary(snapshot) }
+    }
+
+    private suspend fun replaceLibrary(snapshot: BackupSnapshot): ImportSummary {
         val warnings = mutableListOf<String>()
-        if (snapshot.schemaVersion < CURRENT_DATABASE_SCHEMA_VERSION) {
+        if (snapshot.schemaVersion < BACKUP_SCHEMA_VERSION) {
             warnings.add("Backup schema is older than current database; compatible restore was attempted.")
         }
-
-        com.linknest.core.data.backup.validateBackup(snapshot)
-        validateForeignKeys(snapshot)
         if (snapshot.omittedCustomImages > 0) warnings.add("${snapshot.omittedCustomImages} custom images were unavailable when exported.")
-        if (snapshot.iconCache.isNotEmpty() || snapshot.websites.any { it.customIconUri != null && it.customIconAssetId == null }) {
+        if (snapshot.websites.any { it.customIconUri != null && it.customIconAssetId == null }) {
             warnings.add("Device-local images were omitted; remote icons can be fetched again.")
         }
 
-        recoveryGeneration?.let { generation ->
-            try { backupFileManager.prepareRecoveryOperation(generation, exportSnapshotUnlocked(), snapshot) }
-            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (failure: Exception) { throw BackupRestoreException("Recovery preparation failed. Original data was preserved: ${failure.message}", failure) }
-        }
-        val summary = try {
+        var recoveryCopy: File? = null
+        try {
+            val currentPreferences = preferencesDataSource.userPreferences.first()
             val assetUris = backupMediaStore.publish(snapshot)
             database.withTransaction {
+                // In the same transaction as the replacement, so no other write can fall between copy and deletion.
+                recoveryCopy = stageRecovery(backupMediaStore.attach(readLibrary(currentPreferences)))
                 clearForRestore()
                 restoreCategories(snapshot.categories)
                 restoreTags(snapshot.tags)
@@ -234,98 +219,50 @@ class OfflineFirstBackupRepository @Inject constructor(
                 restoreEvents(snapshot.events)
                 // Cache paths and content grants are local to the exporting installation.
                 restoreRecentQueries(snapshot.recentQueries)
-
-                ImportSummary(
-                    importedCategories = snapshot.categories.size,
-                    importedWebsites = snapshot.websites.size,
-                    importedTags = snapshot.tags.size,
-                    importedMappings = snapshot.mappings.size,
-                    importedSavedFilters = snapshot.savedFilters.size,
-                    importedEvents = snapshot.events.size,
-                    importedIconCacheEntries = 0,
-                    importedRecentQueries = snapshot.recentQueries.size,
-                    skippedWebsites = 0,
-                )
+                // A row over Android's 2 MB cursor window can be written but never read again, not even to undo this
+                // restore. Reading everything back here rolls such a restore back instead.
+                readLibrary(currentPreferences)
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            cleanupMediaAfterFailure(e)
-            throw e
-        } catch (e: Exception) {
-            cleanupMediaAfterFailure(e)
-            throw BackupRestoreException("Import failed: ${e.message}. Original data was preserved.", e)
+        } catch (failure: Exception) {
+            recoveryCopy?.let(backupFileManager::discardRecovery)
+            try { removeUnreferencedMedia(websiteDao.getAllWebsites().map { it.customIconUri }) }
+            catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+            if (failure is CancellationException) throw failure
+            throw BackupRestoreException("${failure.message?.trimEnd('.') ?: "Restore failed"}. Original data was preserved.", failure)
         }
 
-        withContext(NonCancellable) {
-            recoveryGeneration?.let { generation ->
-                try { backupFileManager.markRecoveryCommitted(generation) }
-                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                catch (failure: Exception) { warnings.add("Library replaced; recovery commit marker needs reconciliation: ${failure.message}") }
-            }
-            try { backupMediaStore.removeUnreferenced(websiteDao.getAllWebsites().mapNotNull { it.customIconUri }.toSet()) }
-            catch (failure: Exception) { warnings.add("Library replaced; temporary image cleanup needs retry: ${failure.message}") }
-        }
+        // A third copy left behind only takes up space; the next restore removes it.
+        runCatching { backupFileManager.pruneRecovery() }
+        try { removeUnreferencedMedia(websiteDao.getAllWebsites().map { it.customIconUri }) }
+        catch (failure: Exception) { warnings.add("Library replaced; temporary image cleanup needs retry: ${failure.message}") }
 
         snapshot.preferences?.let { preferences ->
             try {
                 preferencesDataSource.replaceUserPreferences(preferences.toUserPreferences())
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 warnings.add("Library replaced, but preferences could not be restored: ${e.message}")
             }
         } ?: warnings.add("Backup did not include preferences; existing preferences were preserved.")
 
-        try {
-            searchIndexRepository.rebuildIndex()
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            warnings.add("Library replaced, but search index needs repair: ${e.message}")
-        }
-        summary.copy(warnings = warnings)
+        return ImportSummary(
+            importedCategories = snapshot.categories.size,
+            importedWebsites = snapshot.websites.size,
+            warnings = warnings,
+        )
     }
 
-    private suspend fun cleanupMediaAfterFailure(original: Exception) = withContext(NonCancellable) {
-        try { backupMediaStore.removeUnreferenced(websiteDao.getAllWebsites().mapNotNull { it.customIconUri }.toSet()) }
-        catch (cleanup: Exception) { original.addSuppressed(cleanup) }
+    /** Returns the new copy, or null when the newest kept copy already holds this library. */
+    private fun stageRecovery(library: BackupSnapshot): File? = try {
+        backupFileManager.stageRecovery(BackupSerializer().serialize(library))
+    } catch (failure: Exception) {
+        throw IOException("A copy of the current library could not be saved first: ${failure.message}", failure)
     }
 
-    private fun validateForeignKeys(snapshot: BackupSnapshot) {
-        val categoryIds = snapshot.categories.map { it.id }.toSet()
-        val tagIds = snapshot.tags.map { it.id }.toSet()
-        val websiteIds = snapshot.websites.map { it.id }.toSet()
-
-        val invalidWebsiteCategoryIds = snapshot.websites
-            .map { it.categoryId }
-            .filter { it !in categoryIds }
-            .distinct()
-
-        if (invalidWebsiteCategoryIds.isNotEmpty()) {
-            throw BackupRestoreException(
-                "Invalid category references in backup: categories ${invalidWebsiteCategoryIds} do not exist."
-            )
-        }
-
-        val invalidWebsiteTagRefs = snapshot.websiteTags.filter { ref ->
-            ref.tagId !in tagIds || ref.websiteId !in websiteIds
-        }
-        if (invalidWebsiteTagRefs.isNotEmpty()) {
-            throw BackupRestoreException(
-                "Invalid tag references in backup: ${invalidWebsiteTagRefs.size} tag associations reference non-existent tags or websites."
-            )
-        }
-
-        val invalidMappingCategoryIds = snapshot.mappings
-            .map { it.categoryId }
-            .filter { it !in categoryIds }
-            .distinct()
-
-        if (invalidMappingCategoryIds.isNotEmpty()) {
-            throw BackupRestoreException(
-                "Invalid category references in domain mappings: categories ${invalidMappingCategoryIds} do not exist."
-            )
-        }
-    }
+    /** Deletes app-owned image files that neither a link nor the icon cache still references. */
+    private suspend fun removeUnreferencedMedia(customIconUris: List<String?>) =
+        backupMediaStore.removeUnreferenced((customIconUris + iconCacheDao.getAll().map { it.localUri }).filterNotNull().toSet())
 
     private suspend fun clearForRestore() {
         recentQueryDao.clearAll()
@@ -456,24 +393,6 @@ class OfflineFirstBackupRepository @Inject constructor(
         }
     }
 
-    private suspend fun restoreIconCache(iconCache: List<BackupIconCache>) {
-        iconCache.sortedBy { it.id }.forEach { icon ->
-            iconCacheDao.upsertIconCache(
-                IconCacheEntity(
-                    id = icon.id,
-                    websiteId = icon.websiteId,
-                    sourceUrl = icon.sourceUrl,
-                    localUri = icon.localUri,
-                    contentHash = icon.contentHash,
-                    mimeType = icon.mimeType,
-                    etag = icon.etag,
-                    fetchedAt = icon.fetchedAt,
-                    updatedAt = icon.updatedAt,
-                ),
-            )
-        }
-    }
-
     private suspend fun restoreRecentQueries(recentQueries: List<BackupRecentQuery>) {
         recentQueries.sortedBy { it.id }.forEach { recentQuery ->
             recentQueryDao.insertRecentQuery(
@@ -494,8 +413,4 @@ class OfflineFirstBackupRepository @Inject constructor(
             tileDensityMode = runCatching { TileDensityMode.valueOf(tileDensityMode) }.getOrDefault(TileDensityMode.ADAPTIVE),
             backgroundHealthChecksEnabled = backgroundHealthChecksEnabled,
         )
-
-    private companion object {
-        const val CURRENT_DATABASE_SCHEMA_VERSION = 6
-    }
 }

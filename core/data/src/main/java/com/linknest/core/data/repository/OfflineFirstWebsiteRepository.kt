@@ -1,12 +1,14 @@
 package com.linknest.core.data.repository
 
 import androidx.room.withTransaction
+import com.linknest.core.common.coroutine.DefaultDispatcher
 import com.linknest.core.common.time.TimeProvider
-import com.linknest.core.data.mapper.asSearchResultItem
 import com.linknest.core.data.mapper.asWebsiteListItem
 import com.linknest.core.data.model.PersistWebsiteRequest
+import com.linknest.core.data.model.PersistedIconCache
 import com.linknest.core.data.model.WebsiteHealthCandidate
 import com.linknest.core.data.model.WebsiteHealthUpdate
+import com.linknest.core.data.model.isPlaceholderTitle
 import com.linknest.core.database.LinkNestDatabase
 import com.linknest.core.database.dao.IconCacheDao
 import com.linknest.core.database.dao.TagDao
@@ -17,17 +19,19 @@ import com.linknest.core.database.entity.WebsiteTagCrossRefEntity
 import com.linknest.core.model.DuplicateCheckResult
 import com.linknest.core.model.DuplicateMatch
 import com.linknest.core.model.DuplicateMatchType
-import com.linknest.core.model.FollowUpStatus
 import com.linknest.core.model.HealthStatus
 import com.linknest.core.model.IconSource
-import com.linknest.core.network.model.MetadataResult
 import com.linknest.core.model.WebsiteListItem
+import com.linknest.core.model.WidgetLink
 import com.linknest.core.network.UrlMetadataFetcher
+import com.linknest.core.network.model.MetadataResult
 import com.linknest.core.network.model.NormalizedUrl
 import java.net.URI
 import javax.inject.Inject
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 class OfflineFirstWebsiteRepository @Inject constructor(
     private val database: LinkNestDatabase,
@@ -36,17 +40,18 @@ class OfflineFirstWebsiteRepository @Inject constructor(
     private val tagDao: TagDao,
     private val metadataFetcher: UrlMetadataFetcher,
     private val timeProvider: TimeProvider,
-    private val searchIndexRepository: SearchIndexRepository,
-    @param:com.linknest.core.common.coroutine.DefaultDispatcher private val defaultDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+    @param:DefaultDispatcher private val defaultDispatcher: CoroutineDispatcher,
 ) : WebsiteRepository {
     override suspend fun getNextSortOrder(categoryId: Long): Int =
         websiteDao.maxSortOrderInCategory(categoryId) + 1
 
-    override suspend fun addWebsite(request: PersistWebsiteRequest): Long {
-        val websiteId = database.withTransaction {
+    override suspend fun addWebsite(request: PersistWebsiteRequest): Long =
+        database.withTransaction {
             val persistedWebsiteId = if (request.existingWebsiteId != null) {
                 val existing = websiteDao.getWebsiteById(request.existingWebsiteId)
                     ?: error("Website no longer exists.")
+                // A new URL is unchecked and must not receive the result of a probe of the old one.
+                val sameUrl = existing.normalizedUrl == request.normalizedUrl
                 websiteDao.updateWebsite(
                     existing.copy(
                         categoryId = request.categoryId,
@@ -63,8 +68,9 @@ class OfflineFirstWebsiteRepository @Inject constructor(
                         tileSizeDp = request.tileSizeDp,
                         sortOrder = request.sortOrder,
                         isPinned = request.isPinned,
-                        lastCheckedAt = request.lastCheckedAt,
-                        healthStatus = request.healthStatus,
+                        lastCheckedAt = existing.lastCheckedAt.takeIf { sameUrl },
+                        healthStatus = if (sameUrl) existing.healthStatus else HealthStatus.UNKNOWN,
+                        healthCheckClaimed = existing.healthCheckClaimed && sameUrl,
                         note = request.note,
                         reasonSaved = request.reasonSaved,
                         priority = request.priority,
@@ -75,6 +81,12 @@ class OfflineFirstWebsiteRepository @Inject constructor(
                         updatedAt = request.updatedAt,
                     ),
                 )
+                // Another site must not keep the old site's icon; a new path on the same site may.
+                if (request.iconCache == null && existing.domain != request.domain &&
+                    request.chosenIconSource != IconSource.CUSTOM
+                ) {
+                    iconCacheDao.deleteByWebsiteId(existing.id)
+                }
                 request.existingWebsiteId
             } else {
                 websiteDao.insertWebsite(
@@ -95,8 +107,8 @@ class OfflineFirstWebsiteRepository @Inject constructor(
                         isPinned = request.isPinned,
                         openCount = 0,
                         lastOpenedAt = null,
-                        lastCheckedAt = request.lastCheckedAt,
-                        healthStatus = request.healthStatus,
+                        lastCheckedAt = null,
+                        healthStatus = HealthStatus.UNKNOWN,
                         note = request.note,
                         reasonSaved = request.reasonSaved,
                         priority = request.priority,
@@ -122,59 +134,41 @@ class OfflineFirstWebsiteRepository @Inject constructor(
                 )
             }
 
-            request.iconCache?.let { cache ->
-                iconCacheDao.upsertIconCache(
-                    IconCacheEntity(
-                        websiteId = persistedWebsiteId,
-                        sourceUrl = cache.sourceUrl,
-                        localUri = cache.localUri,
-                        contentHash = cache.contentHash,
-                        mimeType = cache.mimeType,
-                        etag = null,
-                        fetchedAt = cache.fetchedAt,
-                        updatedAt = cache.updatedAt,
-                    ),
-                )
-            }
+            request.iconCache?.let { cache -> iconCacheDao.upsertIconCache(cache.asEntity(persistedWebsiteId)) }
 
             persistedWebsiteId
         }
-        searchIndexRepository.indexWebsite(websiteId)
-        return websiteId
-    }
 
-    override suspend fun search(query: String, limit: Int) =
-        websiteDao.searchWebsites(
-            queryLike = "%${query.lowercase()}%",
-            limit = limit,
-        ).map { row -> row.asSearchResultItem() }
-
-    override suspend fun getAllWebsiteItems(): List<WebsiteListItem> = kotlinx.coroutines.withContext(defaultDispatcher) {
+    override suspend fun getAllWebsiteItems(): List<WebsiteListItem> = withContext(defaultDispatcher) {
         val entries = websiteDao.getAllWebsites()
         val icons = iconCacheDao.getAll().associateBy { it.websiteId }
         val tags = tagDao.getAllTags().associateBy { it.id }
         val assignments = tagDao.getAllCrossRefs().groupBy { it.websiteId }
-        val duplicates = com.linknest.core.data.mapper.duplicateCounts(entries)
         entries.map { entry ->
             entry.asWebsiteListItem(
                 cachedIconUri = icons[entry.id]?.localUri,
                 tagNames = assignments[entry.id].orEmpty().mapNotNull { tags[it.tagId]?.name },
-            ).copy(duplicateCount = duplicates[entry.id] ?: 0)
+            )
         }
     }
 
     override suspend fun getWebsiteById(websiteId: Long): WebsiteListItem? {
         val website = websiteDao.getWebsiteById(websiteId) ?: return null
-        return hydrateWebsite(website)
+        return website.asWebsiteListItem(
+            cachedIconUri = iconCacheDao.getByWebsiteId(websiteId)?.localUri,
+            tagNames = tagDao.getTagNamesForWebsite(websiteId),
+        )
     }
 
     override suspend fun getHealthCheckCandidates(
         staleBefore: Long,
         limit: Int,
-    ): List<WebsiteHealthCandidate> = websiteDao.getEntriesForHealthCheck(
-        staleBefore = staleBefore,
-        limit = limit,
-    ).map { entry ->
+    ): List<WebsiteHealthCandidate> = database.withTransaction {
+        // Claimed rows stay candidates, or a cancelled run would strand them.
+        websiteDao.getEntriesForHealthCheck(staleBefore = staleBefore, limit = limit).also { entries ->
+            if (entries.isNotEmpty()) websiteDao.claimForHealthCheck(entries.map { it.id })
+        }
+    }.map { entry ->
         WebsiteHealthCandidate(
             websiteId = entry.id,
             normalizedUrl = entry.normalizedUrl,
@@ -193,9 +187,6 @@ class OfflineFirstWebsiteRepository @Inject constructor(
                     updatedAt = update.checkedAt,
                 )
             }
-        }
-        updates.forEach { update ->
-            searchIndexRepository.indexWebsite(update.websiteId)
         }
     }
 
@@ -234,7 +225,6 @@ class OfflineFirstWebsiteRepository @Inject constructor(
                 )
             }
         }
-        searchIndexRepository.indexWebsite(websiteId)
     }
 
     override suspend fun deleteWebsite(websiteId: Long) {
@@ -243,7 +233,6 @@ class OfflineFirstWebsiteRepository @Inject constructor(
             tagDao.deleteTagsForWebsite(websiteId)
             websiteDao.deleteWebsite(websiteId)
         }
-        searchIndexRepository.removeWebsite(websiteId)
     }
 
     override suspend fun setPinned(websiteId: Long, pinned: Boolean) {
@@ -252,17 +241,16 @@ class OfflineFirstWebsiteRepository @Inject constructor(
             pinned = pinned,
             updatedAt = timeProvider.now(),
         )
-        searchIndexRepository.indexWebsite(websiteId)
     }
 
-    override suspend fun refreshStaleMetadata(staleBefore: Long, limit: Int): Int =
+    override suspend fun refreshStaleMetadata(staleBefore: Long, limit: Int): List<Long> =
         refreshStaleMetadata(staleBefore, limit, metadataFetcher::fetch)
 
     internal suspend fun refreshStaleMetadata(
         staleBefore: Long,
         limit: Int,
         fetchMetadata: suspend (NormalizedUrl) -> MetadataResult,
-    ): Int {
+    ): List<Long> {
         val entries = websiteDao.getEntriesNeedingMetadataRefresh(
             staleBefore = staleBefore,
             limit = limit,
@@ -278,44 +266,67 @@ class OfflineFirstWebsiteRepository @Inject constructor(
                     domain = entry.domain,
                 ),
             )
-            val now = timeProvider.now()
-            val hasFreshMetadata = refreshed.chosenIconSource != IconSource.GENERATED
-            val healthStatus = when {
-                !hasFreshMetadata -> HealthStatus.UNKNOWN
-                refreshed.finalUrl != entry.normalizedUrl -> HealthStatus.REDIRECTED
-                refreshed.title.contains("login", ignoreCase = true) ||
-                    refreshed.finalUrl.contains("login", ignoreCase = true) -> HealthStatus.LOGIN_REQUIRED
-                refreshed.faviconUrl == null && refreshed.ogImageUrl == null && refreshed.title == entry.domain ->
-                    HealthStatus.UNKNOWN
-                else -> HealthStatus.OK
-            }
+            // GENERATED means the page could not be read, so there is nothing to store.
+            if (refreshed.chosenIconSource == IconSource.GENERATED) return@forEach
 
-            val updated = database.withTransaction {
-                val current = websiteDao.getWebsiteById(entry.id) ?: return@withTransaction false
+            database.withTransaction {
+                val current = websiteDao.getWebsiteById(entry.id) ?: return@withTransaction
                 // A concurrent edit, delete, or restore must not receive this older request's result.
-                if (current != entry) return@withTransaction false
-                websiteDao.updateMetadata(
-                    websiteId = entry.id,
-                    title = current.title.ifBlank { refreshed.title },
-                    canonicalUrl = if (hasFreshMetadata) refreshed.canonicalUrl else current.canonicalUrl,
-                    finalUrl = if (hasFreshMetadata) refreshed.finalUrl else current.finalUrl,
-                    ogImageUrl = if (hasFreshMetadata) refreshed.ogImageUrl else current.ogImageUrl,
-                    faviconUrl = if (hasFreshMetadata) refreshed.faviconUrl else current.faviconUrl,
-                    chosenIconSource = if (!hasFreshMetadata || current.chosenIconSource in setOf(IconSource.CUSTOM, IconSource.EMOJI)) {
-                        current.chosenIconSource
-                    } else {
-                        refreshed.chosenIconSource
-                    },
-                    lastCheckedAt = now,
-                    healthStatus = healthStatus,
-                    updatedAt = now,
+                // Opening, pinning, moving or probing it meanwhile changes nothing that is written here.
+                val unchanged = entry == current.copy(
+                    lastCheckedAt = entry.lastCheckedAt,
+                    healthStatus = entry.healthStatus,
+                    healthCheckClaimed = entry.healthCheckClaimed,
+                    openCount = entry.openCount,
+                    lastOpenedAt = entry.lastOpenedAt,
+                    isPinned = entry.isPinned,
+                    categoryId = entry.categoryId,
+                    sortOrder = entry.sortOrder,
+                    updatedAt = entry.updatedAt,
                 )
-                true
+                if (!unchanged) return@withTransaction
+                websiteDao.updateWebsite(
+                    current.copy(
+                        title = if (isPlaceholderTitle(current.title, current.domain)) refreshed.title else current.title,
+                        canonicalUrl = refreshed.canonicalUrl,
+                        finalUrl = refreshed.finalUrl,
+                        ogImageUrl = refreshed.ogImageUrl,
+                        faviconUrl = refreshed.faviconUrl,
+                        chosenIconSource = if (current.hasPersonalIcon) current.chosenIconSource else refreshed.chosenIconSource,
+                        updatedAt = timeProvider.now(),
+                    ),
+                )
             }
-            if (updated) searchIndexRepository.indexWebsite(entry.id)
         }
 
-        return entries.size
+        return entries.map { it.id }
+    }
+
+    override suspend fun saveFetchedIcon(
+        website: WebsiteListItem,
+        source: IconSource,
+        cache: PersistedIconCache?,
+    ) {
+        database.withTransaction {
+            // The link may have been edited, deleted or restored while its icon was downloading.
+            val current = websiteDao.getWebsiteById(website.id) ?: return@withTransaction
+            if (current.normalizedUrl != website.normalizedUrl) return@withTransaction
+            if (iconCacheDao.getByWebsiteId(current.id) != null) return@withTransaction
+
+            val now = timeProvider.now()
+            val attempt = cache ?: PersistedIconCache(
+                sourceUrl = null,
+                localUri = null,
+                contentHash = null,
+                mimeType = null,
+                fetchedAt = now,
+                updatedAt = now,
+            )
+            iconCacheDao.upsertIconCache(attempt.asEntity(current.id))
+            if (cache != null && !current.hasPersonalIcon) {
+                websiteDao.updateWebsite(current.copy(chosenIconSource = source, updatedAt = now))
+            }
+        }
     }
 
     override suspend fun findDuplicates(
@@ -346,59 +357,28 @@ class OfflineFirstWebsiteRepository @Inject constructor(
                 categoryId = row.categoryId,
                 categoryName = row.categoryName,
             )
-        }
+        }.sortedBy { it.type }
         return DuplicateCheckResult(
             hasDuplicates = matches.isNotEmpty(),
             matches = matches,
         )
     }
 
-    override suspend fun getRecent(limit: Int): List<WebsiteListItem> =
-        hydrateEntries(websiteDao.getRecentEntries(limit))
+    override suspend fun getPinnedLinks(limit: Int): List<WidgetLink> = websiteDao.getPinnedLinks(limit)
 
-    override suspend fun getMostUsed(limit: Int): List<WebsiteListItem> =
-        hydrateEntries(websiteDao.getMostUsedEntries(limit))
+    override suspend fun getRecentLinks(limit: Int): List<WidgetLink> = websiteDao.getRecentLinks(limit)
 
-    override suspend fun getNeedsAttention(limit: Int): List<WebsiteListItem> =
-        hydrateEntries(websiteDao.getNeedsAttentionEntries(limit))
+    private val WebsiteEntryEntity.hasPersonalIcon: Boolean
+        get() = chosenIconSource == IconSource.CUSTOM || chosenIconSource == IconSource.EMOJI
 
-    override suspend fun getPotentialDuplicates(limit: Int): List<WebsiteListItem> =
-        hydrateEntries(websiteDao.getPotentialDuplicateEntries(limit))
-
-    override suspend fun getUnsorted(limit: Int): List<WebsiteListItem> =
-        hydrateEntries(websiteDao.getUnsortedEntries(limit))
-
-    override suspend fun getLastImported(limit: Int): List<WebsiteListItem> =
-        hydrateEntries(websiteDao.getLastImportedEntries(limit))
-
-    override suspend fun getIntegrityBrokenLinksCount(): Int = websiteDao.countBrokenLinks()
-
-    override suspend fun getIntegrityDuplicateCount(): Int = websiteDao.countPotentialDuplicates()
-
-    override suspend fun getIntegrityUnsortedCount(): Int = websiteDao.countUnsortedEntries()
-
-    override suspend fun getLatestHealthCheckTimestamp(): Long? = websiteDao.getLatestHealthCheckTimestamp()
-
-    private suspend fun hydrateEntries(entries: List<WebsiteEntryEntity>): List<WebsiteListItem> =
-        buildList(entries.size) {
-            entries.forEach { entity ->
-                add(hydrateWebsite(entity))
-            }
-        }
-
-    private suspend fun hydrateWebsite(entity: WebsiteEntryEntity): WebsiteListItem {
-        val cache = iconCacheDao.getByWebsiteId(entity.id)
-        val tags = tagDao.getTagNamesForWebsite(entity.id)
-        val duplicateCount = websiteDao.findDuplicateCandidates(
-            normalizedUrl = entity.normalizedUrl,
-            finalUrl = entity.finalUrl,
-            domain = entity.domain,
-            title = entity.title,
-            excludeId = entity.id,
-        ).size
-        return entity.asWebsiteListItem(
-            cachedIconUri = cache?.localUri,
-            tagNames = tags,
-        ).copy(duplicateCount = duplicateCount)
-    }
+    private fun PersistedIconCache.asEntity(websiteId: Long): IconCacheEntity = IconCacheEntity(
+        websiteId = websiteId,
+        sourceUrl = sourceUrl,
+        localUri = localUri,
+        contentHash = contentHash,
+        mimeType = mimeType,
+        etag = null,
+        fetchedAt = fetchedAt,
+        updatedAt = updatedAt,
+    )
 }

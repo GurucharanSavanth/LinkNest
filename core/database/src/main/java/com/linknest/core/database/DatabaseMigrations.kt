@@ -350,11 +350,47 @@ object DatabaseMigrations {
         }
     }
 
+    val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE website_entries ADD COLUMN health_check_claimed INTEGER NOT NULL DEFAULT 0")
+            // No query plan uses these indices (checked with EXPLAIN QUERY PLAN at 5,000 links); each one
+            // only made writes slower. The duplicate check scans anyway, because it also compares
+            // canonical_url and lower-cased titles.
+            listOf(
+                "categories_sort_order",
+                "categories_is_archived",
+                "website_entries_category_id",
+                "website_entries_normalized_url",
+                "website_entries_final_url",
+                "website_entries_domain_title",
+                "website_entries_health_status_last_checked_at",
+                "website_entries_domain",
+                "website_entries_is_pinned",
+                "website_entries_health_status",
+                "website_entries_priority",
+                "website_entries_follow_up_status",
+                "website_entries_revisit_at",
+                "website_entries_updated_at",
+                "website_entries_sort_order",
+                "website_tag_cross_ref_website_id",
+                "domain_category_mapping_domain",
+                "domain_category_mapping_usage_count",
+                "domain_category_mapping_last_used_at",
+                "integrity_events_type",
+                "icon_cache_source_url",
+                "icon_cache_content_hash",
+                "recent_queries_query",
+                "recent_queries_last_used_at",
+            ).forEach { name -> db.execSQL("DROP INDEX IF EXISTS index_$name") }
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
         MIGRATION_3_4,
         MIGRATION_4_5,
         MIGRATION_5_6,
+        MIGRATION_6_7,
     )
 }

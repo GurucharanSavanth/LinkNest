@@ -1,11 +1,9 @@
 package com.linknest.core.data.backup
 
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -31,7 +29,6 @@ class BackupSerializerTest {
         assertEquals(1, parsed.mappings.size)
         assertEquals(1, parsed.savedFilters.size)
         assertEquals(1, parsed.events.size)
-        assertEquals(1, parsed.iconCache.size)
         assertEquals(1, parsed.recentQueries.size)
         assertEquals("GRID", parsed.preferences?.layoutMode)
         assertEquals(false, parsed.preferences?.backgroundHealthChecksEnabled)
@@ -52,6 +49,8 @@ class BackupSerializerTest {
 
         assertEquals(1, parsed.websites.size)
         assertEquals("GRID", parsed.preferences?.layoutMode)
+        // Older exports can carry icon cache rows for links that no longer exist; they must still import.
+        validateBackup(parsed)
     }
 
     @Test
@@ -188,7 +187,7 @@ class BackupSerializerTest {
       "events": [{ "id": 5, "type": "BACKUP_EXPORT", "title": "Export", "summary": "ok", "successful": true, "createdAt": 70 }],
       "iconCache": [
         {
-          "id": 6, "websiteId": 2, "sourceUrl": "https://example.com/favicon.ico",
+          "id": 6, "websiteId": 999, "sourceUrl": "https://example.com/favicon.ico",
           "localUri": "file://icon.webp", "contentHash": "abc", "mimeType": "image/webp",
           "etag": "v1", "fetchedAt": 80, "updatedAt": 90
         }

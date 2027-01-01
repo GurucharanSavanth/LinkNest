@@ -1,55 +1,52 @@
 package com.linknest.feature.dashboard
 
 import android.content.Context
+import androidx.annotation.StringRes
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.linknest.core.action.ActionResult
-import com.linknest.core.action.action.ArchiveCategoryAction
-import com.linknest.core.action.action.ArchiveCategoryInput
-import com.linknest.core.action.action.DeleteCategoryAction
-import com.linknest.core.action.action.DeleteWebsiteAction
-import com.linknest.core.action.action.MoveWebsiteToCategoryAction
-import com.linknest.core.action.action.MoveWebsiteToCategoryInput
-import com.linknest.core.action.action.ReorderCategoryAction
-import com.linknest.core.action.action.ReorderWebsiteAction
-import com.linknest.core.action.action.SetWebsitePinnedAction
-import com.linknest.core.action.action.SetWebsitePinnedInput
-import com.linknest.core.action.action.TrackWebsiteOpenAction
-import com.linknest.core.action.action.UpdateCategoryAction
-import com.linknest.core.action.action.UpdateCategoryInput
-import com.linknest.core.action.model.ReorderWebsiteInput
+import com.linknest.core.data.model.CategoryUpsertRequest
+import com.linknest.core.data.repository.CategoryRepository
+import com.linknest.core.data.repository.WebsiteRepository
 import com.linknest.core.data.usecase.ObserveDashboardUseCase
 import com.linknest.core.data.usecase.SeedDefaultCategoryUseCase
 import com.linknest.core.data.usecase.ToggleCategoryCollapsedUseCase
 import com.linknest.core.data.usecase.UpdateLayoutModeUseCase
-import com.linknest.core.designsystem.labelResource
+import com.linknest.core.model.DashboardCategory
 import com.linknest.core.model.DashboardModel
-import com.linknest.core.model.FollowUpStatus
+import com.linknest.core.model.IconType
 import com.linknest.core.model.LayoutMode
 import com.linknest.core.model.WebsiteListItem
-import com.linknest.core.model.WebsitePriority
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-@androidx.compose.runtime.Stable
+@Stable
 data class DashboardUiState(
     val isLoading: Boolean = true,
+    /** What the grid shows; only the matches while searching. */
     val dashboard: DashboardModel = DashboardModel(),
+    /** The unfiltered library, for moving and reordering. */
+    val allCategories: List<DashboardCategory> = emptyList(),
     val searchQuery: String = "",
     val focusedCategoryId: Long? = null,
-    val focusedWebsiteId: Long? = null,
     val userMessage: String? = null,
 )
 
@@ -62,46 +59,32 @@ class DashboardViewModel @Inject constructor(
     private val seedDefaultCategoryUseCase: SeedDefaultCategoryUseCase,
     private val toggleCategoryCollapsedUseCase: ToggleCategoryCollapsedUseCase,
     private val updateLayoutModeUseCase: UpdateLayoutModeUseCase,
-    private val trackWebsiteOpenAction: TrackWebsiteOpenAction,
-    private val reorderCategoryAction: ReorderCategoryAction,
-    private val reorderWebsiteAction: ReorderWebsiteAction,
-    private val moveWebsiteToCategoryAction: MoveWebsiteToCategoryAction,
-    private val deleteWebsiteAction: DeleteWebsiteAction,
-    private val setWebsitePinnedAction: SetWebsitePinnedAction,
-    private val updateCategoryAction: UpdateCategoryAction,
-    private val archiveCategoryAction: ArchiveCategoryAction,
-    private val deleteCategoryAction: DeleteCategoryAction,
+    private val websiteRepository: WebsiteRepository,
+    private val categoryRepository: CategoryRepository,
 ) : ViewModel() {
-    private val deepLinkedCategoryId = savedStateHandle.get<Long>(DASHBOARD_CATEGORY_ID_ARG)?.takeIf { it > 0L }
-    private val deepLinkedWebsiteId = savedStateHandle.get<Long>(DASHBOARD_WEBSITE_ID_ARG)?.takeIf { it > 0L }
     private val queryFlow = MutableStateFlow(savedStateHandle.get<String>("dashboardQuery").orEmpty())
-    private var sourceDashboard: DashboardModel = DashboardModel()
-    private var hasLoadedDashboard = false
 
     private val _uiState = MutableStateFlow(
         DashboardUiState(
             searchQuery = queryFlow.value,
-            focusedCategoryId = deepLinkedCategoryId,
-            focusedWebsiteId = deepLinkedWebsiteId,
+            focusedCategoryId = savedStateHandle.get<Long>(DASHBOARD_CATEGORY_ID_ARG)?.takeIf { it > 0L },
         ),
     )
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            seedDefaultCategoryUseCase()
+        launchReporting { seedDefaultCategoryUseCase() }
+        combine(
+            observeDashboardUseCase(),
+            queryFlow.debounce { if (it.isBlank()) 0L else 180L }.map { it.trim() }.distinctUntilChanged(),
+        ) { source, query ->
+            source.categories to if (query.isEmpty()) source else source.filteredBy(query)
         }
-        viewModelScope.launch {
-            observeDashboardUseCase().collect { dashboard ->
-                sourceDashboard = dashboard
-                hasLoadedDashboard = true
-                refreshDisplayedDashboard()
+            .flowOn(Dispatchers.Default)
+            .onEach { (all, shown) ->
+                _uiState.update { it.copy(isLoading = false, allCategories = all, dashboard = shown) }
             }
-        }
-        queryFlow
-            .debounce(180)
-            .distinctUntilChanged()
-            .onEach { refreshDisplayedDashboard() }
+            .catch { showMessage(R.string.dashboard_load_failed) }
             .launchIn(viewModelScope)
     }
 
@@ -111,237 +94,92 @@ class DashboardViewModel @Inject constructor(
         queryFlow.value = query
     }
 
-    fun onLayoutModeChanged(layoutMode: LayoutMode) {
-        viewModelScope.launch {
-            updateLayoutModeUseCase(layoutMode)
-        }
-    }
+    fun onLayoutModeChanged(layoutMode: LayoutMode) = launchReporting { updateLayoutModeUseCase(layoutMode) }
 
     fun onToggleCategoryCollapsed(categoryId: Long) {
-        viewModelScope.launch {
-            runCatching {
-                toggleCategoryCollapsedUseCase(categoryId)
-            }.onFailure { throwable ->
-                _uiState.update {
-                    it.copy(userMessage = throwable.message ?: appContext.getString(R.string.dashboard_update_category_failed))
-                }
-            }
-        }
+        // Search shows every category open, so a toggle would silently change the saved state.
+        if (uiState.value.searchQuery.isNotBlank()) return
+        launchReporting { toggleCategoryCollapsedUseCase(categoryId) }
     }
 
-    fun onWebsiteOpened(websiteId: Long) {
-        viewModelScope.launch {
-            trackWebsiteOpenAction(websiteId)
+    /** The link a home widget asked to open. Consumed on first read so rotation or Back never reopens it. */
+    fun takeDeepLinkedWebsite(): WebsiteListItem? {
+        val id = savedStateHandle.get<Long>(DASHBOARD_WEBSITE_ID_ARG)?.takeIf { it > 0L } ?: return null
+        savedStateHandle[DASHBOARD_WEBSITE_ID_ARG] = -1L
+        val website = uiState.value.allCategories.firstNotNullOfOrNull { category ->
+            category.websites.firstOrNull { it.id == id }
         }
+        if (website == null) showMessage(R.string.dashboard_selection_unavailable)
+        return website
     }
 
-    fun onMoveCategory(categoryId: Long, direction: Int) {
-        val current = uiState.value.dashboard.categories.map { it.id }.toMutableList()
-        val currentIndex = current.indexOf(categoryId)
-        if (currentIndex == -1) return
-        val targetIndex = (currentIndex + direction).coerceIn(0, current.lastIndex)
-        onMoveCategoryToIndex(categoryId, targetIndex)
-    }
+    fun onWebsiteOpened(websiteId: Long) = launchReporting { websiteRepository.trackOpen(websiteId) }
 
     fun onMoveCategoryToIndex(categoryId: Long, targetIndex: Int) {
-        if (uiState.value.searchQuery.isNotBlank()) {
-            _uiState.update { it.copy(userMessage = appContext.getString(R.string.dashboard_clear_search_before_reordering)) }
-            return
-        }
-        val current = uiState.value.dashboard.categories.map { it.id }.toMutableList()
-        val currentIndex = current.indexOf(categoryId)
-        if (currentIndex == -1) return
-        val boundedTargetIndex = targetIndex.coerceIn(0, current.lastIndex)
-        if (boundedTargetIndex == currentIndex) return
-        current.removeAt(currentIndex)
-        current.add(boundedTargetIndex, categoryId)
-
-        viewModelScope.launch {
-            when (val result = reorderCategoryAction(current)) {
-                is ActionResult.Failure -> _uiState.update { it.copy(userMessage = result.issue.message) }
-                else -> Unit
-            }
-        }
-    }
-
-    fun onMoveWebsite(categoryId: Long, websiteId: Long, direction: Int) {
-        val category = uiState.value.dashboard.categories.firstOrNull { it.id == categoryId } ?: return
-        val current = category.websites.map { it.id }.toMutableList()
-        val currentIndex = current.indexOf(websiteId)
-        if (currentIndex == -1) return
-        val targetIndex = (currentIndex + direction).coerceIn(0, current.lastIndex)
-        onMoveWebsiteToIndex(categoryId, websiteId, targetIndex)
+        val orderedIds = uiState.value.allCategories.map { it.id }.moved(categoryId, targetIndex) ?: return
+        launchReporting { categoryRepository.reorderCategories(orderedIds) }
     }
 
     fun onMoveWebsiteToIndex(categoryId: Long, websiteId: Long, targetIndex: Int) {
-        if (uiState.value.searchQuery.isNotBlank()) {
-            _uiState.update { it.copy(userMessage = appContext.getString(R.string.dashboard_clear_search_before_reordering)) }
-            return
-        }
-        val category = uiState.value.dashboard.categories.firstOrNull { it.id == categoryId } ?: return
-        val current = category.websites.map { it.id }.toMutableList()
-        val currentIndex = current.indexOf(websiteId)
-        if (currentIndex == -1) return
-        val boundedTargetIndex = targetIndex.coerceIn(0, current.lastIndex)
-        if (boundedTargetIndex == currentIndex) return
-        current.removeAt(currentIndex)
-        current.add(boundedTargetIndex, websiteId)
-
-        viewModelScope.launch {
-            when (
-                val result = reorderWebsiteAction(
-                    ReorderWebsiteInput(
-                        categoryId = categoryId,
-                        orderedIds = current,
-                    ),
-                )
-            ) {
-                is ActionResult.Failure -> _uiState.update { it.copy(userMessage = result.issue.message) }
-                else -> Unit
-            }
-        }
+        val category = uiState.value.allCategories.firstOrNull { it.id == categoryId } ?: return
+        val orderedIds = category.websites.map { it.id }.moved(websiteId, targetIndex) ?: return
+        launchReporting { websiteRepository.reorderWebsites(categoryId, orderedIds) }
     }
 
-    fun onMoveWebsiteToCategory(websiteId: Long, targetCategoryId: Long) {
-        viewModelScope.launch {
-            when (
-                val result = moveWebsiteToCategoryAction(
-                    MoveWebsiteToCategoryInput(
-                        websiteId = websiteId,
-                        targetCategoryId = targetCategoryId,
-                    ),
-                )
-            ) {
-                is ActionResult.Failure -> _uiState.update { it.copy(userMessage = result.issue.message) }
-                else -> Unit
-            }
-        }
+    fun onMoveWebsiteToCategory(websiteId: Long, targetCategoryId: Long) =
+        launchReporting { websiteRepository.moveWebsiteToCategory(websiteId, targetCategoryId) }
+
+    fun onDeleteWebsite(websiteId: Long) = launchReporting { websiteRepository.deleteWebsite(websiteId) }
+
+    fun onSetPinned(websiteId: Long, pinned: Boolean) =
+        launchReporting { websiteRepository.setPinned(websiteId, pinned) }
+
+    fun onUpdateCategory(categoryId: Long, name: String, colorHex: String, iconValue: String?) = launchReporting {
+        categoryRepository.upsertCategory(
+            CategoryUpsertRequest(
+                categoryId = categoryId,
+                name = name,
+                colorHex = colorHex,
+                iconType = if (iconValue == null) IconType.AUTO else IconType.EMOJI,
+                iconValue = iconValue,
+            ),
+        )
     }
 
-    fun onDeleteWebsite(websiteId: Long) {
-        viewModelScope.launch {
-            when (val result = deleteWebsiteAction(websiteId)) {
-                is ActionResult.Failure -> _uiState.update { it.copy(userMessage = result.issue.message) }
-                else -> Unit
-            }
-        }
+    fun onArchiveCategory(categoryId: Long) = launchReporting {
+        categoryRepository.archiveCategory(categoryId, archived = true)
+        showMessage(R.string.dashboard_category_archived)
     }
 
-    fun onSetPinned(websiteId: Long, pinned: Boolean) {
-        viewModelScope.launch {
-            when (
-                val result = setWebsitePinnedAction(
-                    SetWebsitePinnedInput(
-                        websiteId = websiteId,
-                        pinned = pinned,
-                    ),
-                )
-            ) {
-                is ActionResult.Failure -> _uiState.update { it.copy(userMessage = result.issue.message) }
-                else -> Unit
-            }
-        }
-    }
-
-    fun onUpdateCategory(
-        categoryId: Long,
-        name: String,
-        colorHex: String,
-        iconValue: String?,
-    ) {
-        viewModelScope.launch {
-            when (
-                val result = updateCategoryAction(
-                    UpdateCategoryInput(
-                        categoryId = categoryId,
-                        name = name,
-                        colorHex = colorHex,
-                        iconValue = iconValue,
-                    ),
-                )
-            ) {
-                is ActionResult.Failure -> _uiState.update { it.copy(userMessage = result.issue.message) }
-                else -> Unit
-            }
-        }
-    }
-
-    fun onArchiveCategory(categoryId: Long) {
-        viewModelScope.launch {
-            when (
-                val result = archiveCategoryAction(
-                    ArchiveCategoryInput(
-                        categoryId = categoryId,
-                        archived = true,
-                    ),
-                )
-            ) {
-                is ActionResult.Failure -> _uiState.update { it.copy(userMessage = result.issue.message) }
-                else -> Unit
-            }
-        }
-    }
-
-    fun onDeleteCategory(categoryId: Long) {
-        viewModelScope.launch {
-            when (val result = deleteCategoryAction(categoryId)) {
-                is ActionResult.Failure -> _uiState.update { it.copy(userMessage = result.issue.message) }
-                else -> Unit
-            }
-        }
-    }
+    fun onDeleteCategory(categoryId: Long) = launchReporting { categoryRepository.deleteCategory(categoryId) }
 
     fun onMessageConsumed() {
         _uiState.update { it.copy(userMessage = null) }
     }
 
-    private fun refreshDisplayedDashboard() {
-        if (!hasLoadedDashboard) return
-        val query = _uiState.value.searchQuery.trim()
-        val dashboard = if (query.isBlank()) {
-            sourceDashboard
-        } else {
-            filterDashboard(sourceDashboard, query)
-        }
-        _uiState.update {
-            it.copy(
-                isLoading = false,
-                dashboard = dashboard,
-            )
-        }
+    private fun showMessage(@StringRes message: Int) {
+        _uiState.update { it.copy(userMessage = appContext.getString(message)) }
     }
 
-    private fun filterDashboard(
-        dashboard: DashboardModel,
-        query: String,
-    ): DashboardModel {
-        val priorities = WebsitePriority.entries.filter {
-            it.displayName.contains(query, ignoreCase = true) || appContext.getString(it.labelResource).contains(query, ignoreCase = true)
-        }
-        val followUps = FollowUpStatus.entries.filter {
-            it.displayName.contains(query, ignoreCase = true) || appContext.getString(it.labelResource).contains(query, ignoreCase = true)
-        }
-        fun matches(website: WebsiteListItem) =
-            website.priority in priorities || website.followUpStatus in followUps || website.matchesDashboardQuery(query)
-
-        val filteredCategories = dashboard.categories.mapNotNull { category ->
-            val categoryMatches = category.name.contains(query, ignoreCase = true)
-            val filteredWebsites = if (categoryMatches) category.websites else category.websites.filter(::matches)
-            if (categoryMatches || filteredWebsites.isNotEmpty()) {
-                category.copy(websites = filteredWebsites)
-            } else {
-                null
+    private fun launchReporting(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(userMessage = error.message ?: appContext.getString(R.string.dashboard_save_failed))
+                }
             }
         }
-        val filteredSections = dashboard.smartSections.map { section ->
-            section.copy(
-                websites = section.websites.filter(::matches),
-            )
-        }.filter { it.websites.isNotEmpty() }
-
-        return dashboard.copy(
-            categories = filteredCategories,
-            smartSections = filteredSections,
-        )
     }
+}
+
+/** The same ids with [id] at [targetIndex], or null when nothing would change. */
+private fun List<Long>.moved(id: Long, targetIndex: Int): List<Long>? {
+    val from = indexOf(id)
+    val to = targetIndex.coerceIn(0, lastIndex.coerceAtLeast(0))
+    if (from == -1 || from == to) return null
+    return toMutableList().apply { add(to, removeAt(from)) }
 }

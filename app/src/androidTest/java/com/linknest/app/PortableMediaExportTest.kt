@@ -39,7 +39,7 @@ class PortableMediaExportTest {
             val source = library.copy(categories = listOf(category), websites = listOf(website.copy(
                 chosenIconSource = IconSource.CUSTOM, customIconUri = file.toURI().toString(), customIconAssetId = null,
             )), tags = emptyList(), websiteTags = emptyList(), mappings = emptyList(), savedFilters = emptyList(),
-                events = emptyList(), recentQueries = emptyList(), iconCache = emptyList(), preferences = null, assets = emptyList())
+                events = emptyList(), recentQueries = emptyList(), preferences = null, assets = emptyList())
             val portable = BackupMediaStore(context, Dispatchers.IO).attach(source)
             assertEquals(1, portable.assets.size)
             assertNull(portable.websites.single().customIconUri)

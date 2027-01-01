@@ -68,7 +68,7 @@ class ShortcutPublisher @Inject constructor(
         .setIcon(Icon.createWithResource(context, iconRes))
         .setIntent(
             Intent(Intent.ACTION_VIEW, deepLink.toUri(), context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 `package` = context.packageName
                 putExtra(EXTRA_SHORTCUT_ID, id)
             },

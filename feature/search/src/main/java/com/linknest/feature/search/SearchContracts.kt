@@ -1,13 +1,19 @@
 package com.linknest.feature.search
 
+import com.linknest.core.model.HealthStatus
+import com.linknest.core.model.SavedFilterSpec
+
+/** Values of the "collection" route argument used by shortcuts, widgets and the Library health screen. */
 enum class SearchSmartCollection(
     val routeValue: String,
-    @get:androidx.annotation.StringRes val labelResource: Int,
+    val spec: SavedFilterSpec,
 ) {
-    PINNED(routeValue = "pinned", labelResource = R.string.search_pinned),
-    RECENT(routeValue = "recent", labelResource = R.string.search_recent),
-    DUPLICATES(routeValue = "duplicates", labelResource = R.string.search_duplicates),
-    NEEDS_ATTENTION(routeValue = "needs_attention", labelResource = R.string.search_needs_attention), ;
+    PINNED(routeValue = "pinned", spec = SavedFilterSpec(pinnedOnly = true)),
+    RECENT(routeValue = "recent", spec = SavedFilterSpec(recentOnly = true)),
+    DUPLICATES(routeValue = "duplicates", spec = SavedFilterSpec(duplicatesOnly = true)),
+    NEEDS_ATTENTION(routeValue = "needs_attention", spec = SavedFilterSpec(includeNeedsAttention = true)),
+    BROKEN(routeValue = "broken", spec = SavedFilterSpec(healthStatuses = HealthStatus.entries.filter { it.isBroken })),
+    UNSORTED(routeValue = "unsorted", spec = SavedFilterSpec(unsortedOnly = true)), ;
 
     companion object {
         fun fromRouteValue(value: String?): SearchSmartCollection? =

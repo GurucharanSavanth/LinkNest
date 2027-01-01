@@ -19,13 +19,8 @@
     <string name="shortcut_recent_long">Open recent LinkNest results</string>
     <string name="shortcut_health_short">Run Health Check</string>
     <string name="shortcut_health_long">Run a LinkNest health check</string>
-
-
-
     <string name="share_missing">No usable website URL was found in the shared content.</string>
-    <string name="share_loading">Capturing shared link</string>
-    <string name="share_preparing">LinkNest is validating the shared content and preparing the Add Website flow.</string>
-    <string name="share_error">Unable to capture this share</string>
-    <string name="share_open">Open LinkNest</string>
-    <string name="share_close">Close</string>
+    <string name="link_cannot_open">This link cannot be opened.</string>
+    <string name="link_no_browser">No app can open this link.</string>
+    <string name="link_no_app">Install an app that supports %1$s to open this link.</string>
 </resources>

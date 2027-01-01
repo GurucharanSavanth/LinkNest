@@ -31,21 +31,20 @@ class BackupFileManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    /** Recorded in every backup, to tell which version wrote it. */
+    val appVersion: String
+        get() = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+
     private val recoveryStore get() = RecoveryBackupStore(
         LinkNestStorage.backupStagingDirectory(context), BackupSerializer(),
     )
 
-    @Synchronized fun stageRecovery(pkg: BackupPackage): File = recoveryStore.stage(pkg)
+    /** Only a restore takes, drops and prunes copies; see [RecoveryBackupStore] for the order. */
+    @Synchronized internal fun stageRecovery(pkg: BackupPackage): File? = recoveryStore.stage(pkg)
 
-    @Synchronized fun completeRecovery(file: File) = recoveryStore.complete(file)
+    @Synchronized internal fun discardRecovery(copy: File) = recoveryStore.discard(copy)
 
-    @Synchronized fun prepareRecoveryOperation(name: String, current: com.linknest.core.data.model.BackupSnapshot, incoming: com.linknest.core.data.model.BackupSnapshot) =
-        recoveryStore.prepare(name, current, incoming)
-
-    @Synchronized fun markRecoveryCommitted(name: String) = recoveryStore.committed(name)
-
-    @Synchronized fun reconcileRecovery(current: com.linknest.core.data.model.BackupSnapshot): List<com.linknest.core.data.model.RecoveryReconciliation> =
-        recoveryStore.reconcile(current)
+    @Synchronized internal fun pruneRecovery() = recoveryStore.prune()
 
     @Synchronized fun getRecoveryBackupInfo(): StagedBackupInfo? =
         runCatching { recoveryStore.latest()?.let(::info) }.getOrNull()
@@ -64,23 +63,13 @@ class BackupFileManager @Inject constructor(
         val dir = LinkNestStorage.backupStagingDirectory(context).apply { mkdirs() }
         val file = File(dir, "latest-backup.json")
         val atomic = android.util.AtomicFile(file)
-        val output = atomic.startWrite()
-        try {
-            output.write(pkg.payload.toByteArray(Charsets.UTF_8))
-            output.flush()
-            output.fd.sync()
-            atomic.finishWrite(output)
-        } catch (failure: Exception) {
-            atomic.failWrite(output)
-            throw failure
-        }
-        // AtomicFile can log a failed rename without throwing; verify the published base file.
+        writeDurably(atomic, pkg.payload.toByteArray(Charsets.UTF_8))
         val published = atomic.openRead().bufferedReader(Charsets.UTF_8).use { it.readBackupText() }
         if (published != pkg.payload) throw java.io.IOException("Staged backup publication could not be verified.")
         return file
     }
 
-    @Synchronized fun getStagedBackup(): File? {
+    @Synchronized private fun getStagedBackup(): File? {
         val file = File(LinkNestStorage.backupStagingDirectory(context), "latest-backup.json")
         return try {
             android.util.AtomicFile(file).openRead().use { }
@@ -102,17 +91,6 @@ class BackupFileManager @Inject constructor(
         }
     }
 
-    suspend fun writeToUri(
-        resolver: ContentResolver,
-        uri: Uri,
-        pkg: BackupPackage,
-    ): WriteResult = withContext(ioDispatcher) {
-        writeResult("Write failed") {
-            writeBackupPayload(resolver.openOutputStream(uri), pkg.payload)
-            WriteResult.Ok(uri.toString())
-        }
-    }
-
     /**
      * Auto-saves [pkg] into a previously-granted SAF tree ([treeUri] from OpenDocumentTree),
      * creating a new document there. Used when the user has set a backup folder so exports save
@@ -125,7 +103,7 @@ class BackupFileManager @Inject constructor(
         pkg: BackupPackage,
     ): WriteResult = withContext(ioDispatcher) {
         var created: Uri? = null
-        writeResult("Auto-save failed") {
+        writeResult("Could not save to the chosen folder") {
             try {
                 val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
                     treeUri,
@@ -147,6 +125,7 @@ class BackupFileManager @Inject constructor(
         }
     }
 
+    /** Saves the staged export, so a save still works when the app was recreated behind the picker. */
     suspend fun writeStagedToUri(
         resolver: ContentResolver,
         uri: Uri,
@@ -155,7 +134,7 @@ class BackupFileManager @Inject constructor(
             ?: return@withContext WriteResult.Error("No staged backup to save.")
         writeResult("Write failed") {
             val payload = file.bufferedReader(Charsets.UTF_8).use { it.readBackupText() }
-            writeBackupPayload(resolver.openOutputStream(uri), payload)
+            writeBackupPayload(resolver.openOutputStream(uri, "wt"), payload)
             WriteResult.Ok(uri.toString())
         }
     }
@@ -174,10 +153,6 @@ class BackupFileManager @Inject constructor(
                 else -> ReadResult.Ok(text)
             }
         }
-    }
-
-    @Synchronized fun clearStaged() {
-        android.util.AtomicFile(File(LinkNestStorage.backupStagingDirectory(context), "latest-backup.json")).delete()
     }
 
     private suspend inline fun readResult(label: String, block: () -> ReadResult): ReadResult {

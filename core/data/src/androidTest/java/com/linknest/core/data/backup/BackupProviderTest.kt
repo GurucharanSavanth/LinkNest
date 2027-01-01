@@ -38,10 +38,11 @@ class BackupProviderTest {
 
     @Test fun failedCreatedDocumentsAreCleanedWithoutDeletingExistingDocuments() = fixture { manager, resolver, provider ->
         runBlocking {
-            val pkg = BackupPackage("payload", "test.json", "unused")
+            val pkg = BackupPackage("payload", "test.json")
+            val staged = manager.stageBackup(pkg)
             for (failure in listOf(Failure.NULL_STREAM, Failure.OPEN_FAILED, Failure.BROKEN_PIPE)) {
                 provider.failure = failure
-                val existing = manager.writeToUri(resolver, provider.existingUri, pkg)
+                val existing = manager.writeStagedToUri(resolver, provider.existingUri)
                 assertTrue("Existing write must fail for $failure", existing is WriteResult.Error)
                 assertTrue(provider.deleted.none { it == "existing" })
                 val createdCount = provider.created.size
@@ -56,12 +57,17 @@ class BackupProviderTest {
             val count = provider.deleted.size
             assertTrue(manager.writeToFolder(resolver, provider.treeUri, pkg) is WriteResult.Error)
             assertEquals(count, provider.deleted.size)
+            provider.failure = Failure.NONE
+            assertTrue(manager.writeStagedToUri(resolver, provider.existingUri) is WriteResult.Ok)
+            assertEquals(pkg.payload, File(provider.directory, "existing").readText())
+            assertTrue(staged.delete())
+            assertTrue(manager.writeStagedToUri(resolver, provider.existingUri) is WriteResult.Error)
         }
     }
 
     @Test fun successfulProviderWriteIsClosedAndContainsExactPayload() = fixture { manager, resolver, provider ->
         runBlocking {
-            val pkg = BackupPackage("UTF-8 保存", "test.json", "unused")
+            val pkg = BackupPackage("UTF-8 保存", "test.json")
             assertTrue(manager.writeToFolder(resolver, provider.treeUri, pkg) is WriteResult.Ok)
             assertEquals(pkg.payload, File(provider.directory, provider.created.single()).readText())
             assertTrue(provider.deleted.isEmpty())

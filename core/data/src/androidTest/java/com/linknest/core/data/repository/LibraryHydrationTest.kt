@@ -5,9 +5,9 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.test.platform.app.InstrumentationRegistry
 import com.linknest.core.common.time.TimeProvider
+import com.linknest.core.data.usecase.duplicateIds
 import com.linknest.core.database.LinkNestDatabase
 import com.linknest.core.network.UrlMetadataFetcher
-import java.lang.reflect.Proxy
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
@@ -48,19 +48,17 @@ class LibraryHydrationTest {
                         sql.setTransactionSuccessful()
                     } finally { sql.endTransaction() }
                 }
-                val unusedIndex = Proxy.newProxyInstance(SearchIndexRepository::class.java.classLoader,
-                    arrayOf(SearchIndexRepository::class.java)) { _, _, _ -> error("Hydration must not access the index") } as SearchIndexRepository
                 val repository = OfflineFirstWebsiteRepository(database, database.websiteDao(), database.iconCacheDao(),
                     database.tagDao(), UrlMetadataFetcher(Dispatchers.IO), object : TimeProvider {
                         override fun now() = 1L
-                    }, unusedIndex, Dispatchers.Default)
+                    }, Dispatchers.Default)
                 reads.set(0)
                 val started = System.nanoTime()
                 val items = repository.getAllWebsiteItems()
                 val elapsed = (System.nanoTime() - started) / 1_000_000
                 assertEquals(size, items.size)
                 assertEquals(listOf("Saved"), items.first { it.id == 1L }.tagNames)
-                assertTrue(items.all { it.duplicateCount == 0 })
+                assertTrue(duplicateIds(items).isEmpty())
                 assertEquals("Read count must not grow with library size", 4, reads.get())
                 Log.i("LinkNestPerf", "bulkHydration size=$size reads=${reads.get()} elapsedMs=$elapsed")
             } finally { database.close() }

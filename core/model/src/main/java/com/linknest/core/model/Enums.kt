@@ -38,31 +38,23 @@ enum class HealthStatus {
     DEAD,
     TIMEOUT;
 
-    val displayName: String get() = when (this) {
-        UNKNOWN -> "Unknown"
-        OK -> "Good"
-        LOGIN_REQUIRED -> "Login required"
-        BLOCKED -> "Blocked"
-        REDIRECTED -> "Redirected"
-        DNS_FAILED -> "DNS failed"
-        SSL_ISSUE -> "TLS issue"
-        DEAD -> "Dead"
-        TIMEOUT -> "Timeout"
-    }
+    /** The link itself does not work. */
+    val isBroken: Boolean
+        get() = when (this) {
+            DEAD, TIMEOUT, DNS_FAILED, SSL_ISSUE -> true
+            UNKNOWN, OK, LOGIN_REQUIRED, BLOCKED, REDIRECTED -> false
+        }
+
+    /** A probe found something the user may want to look at; an unchecked link is not a problem. */
+    val needsAttention: Boolean
+        get() = this != OK && this != UNKNOWN
 }
 
 enum class WebsitePriority {
     LOW,
     NORMAL,
     HIGH,
-    CRITICAL;
-
-    val displayName: String get() = when (this) {
-        LOW -> "Low"
-        NORMAL -> "Normal"
-        HIGH -> "High"
-        CRITICAL -> "Critical"
-    }
+    CRITICAL,
 }
 
 enum class FollowUpStatus {
@@ -70,15 +62,7 @@ enum class FollowUpStatus {
     REVIEW,
     IN_PROGRESS,
     WAITING,
-    DONE;
-
-    val displayName: String get() = when (this) {
-        NONE -> "None"
-        REVIEW -> "Needs review"
-        IN_PROGRESS -> "In progress"
-        WAITING -> "Waiting"
-        DONE -> "Done"
-    }
+    DONE,
 }
 
 enum class DuplicateMatchType {
@@ -86,15 +70,7 @@ enum class DuplicateMatchType {
     NORMALIZED_URL,
     REDIRECTED_URL,
     EFFECTIVE_DESTINATION,
-    TITLE_DOMAIN;
-
-    val displayName: String get() = when (this) {
-        EXACT_URL -> "Exact URL"
-        NORMALIZED_URL -> "Normalized URL"
-        REDIRECTED_URL -> "Redirected target"
-        EFFECTIVE_DESTINATION -> "Effective destination"
-        TITLE_DOMAIN -> "Title and domain"
-    }
+    TITLE_DOMAIN,
 }
 
 enum class DuplicateDecision {
@@ -102,15 +78,7 @@ enum class DuplicateDecision {
     CANCEL_SAVE,
     REPLACE_EXISTING,
     MERGE_METADATA,
-    MOVE_EXISTING;
-
-    val displayName: String get() = when (this) {
-        KEEP_BOTH -> "Keep both"
-        CANCEL_SAVE -> "Cancel save"
-        REPLACE_EXISTING -> "Replace existing"
-        MERGE_METADATA -> "Merge metadata"
-        MOVE_EXISTING -> "Move existing"
-    }
+    MOVE_EXISTING,
 }
 
 enum class IntegrityEventType {
@@ -119,16 +87,4 @@ enum class IntegrityEventType {
     RESTORE_IMPORT,
     DUPLICATE_SCAN,
     CACHE_MAINTENANCE,
-}
-
-enum class SearchSuggestionType {
-    RECENT_QUERY,
-    SAVED_SEARCH,
-    WEBSITE_TITLE,
-    DOMAIN,
-    CATEGORY,
-    TAG,
-    NOTE,
-    HEALTH,
-    FLAG,
 }

@@ -6,13 +6,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.linknest.core.database.LinkNestDatabase
 import com.linknest.core.datastore.LinkNestPreferencesDataSource
 import com.linknest.core.data.repository.OfflineFirstBackupRepository
-import com.linknest.core.data.repository.SearchIndexRepository
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
-import java.lang.reflect.Proxy
 
 class BackupRestoreTest {
     @Test fun roundTripAndFailedReplacement_preserveOriginalRows() = runBlocking {
@@ -22,14 +20,9 @@ class BackupRestoreTest {
         val file = File(context.cacheDir, "restore-${System.nanoTime()}.preferences_pb")
         val store = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
         val preferences = LinkNestPreferencesDataSource(store, Dispatchers.IO)
-        val index = Proxy.newProxyInstance(SearchIndexRepository::class.java.classLoader,
-            arrayOf(SearchIndexRepository::class.java)) { _, method, _ ->
-            check(method.name == "rebuildIndex")
-            Unit
-        } as SearchIndexRepository
         val repository = OfflineFirstBackupRepository(db, db.categoryDao(), db.websiteDao(), db.tagDao(),
             db.domainCategoryMappingDao(), db.iconCacheDao(), db.savedFilterDao(), db.integrityEventDao(),
-            db.recentQueryDao(), preferences, index, BackupMediaStore(context, Dispatchers.IO), BackupFileManager(context, Dispatchers.IO))
+            db.recentQueryDao(), preferences, BackupMediaStore(context, Dispatchers.IO), BackupFileManager(context, Dispatchers.IO))
         try {
             withContext(Dispatchers.IO) {
                 db.openHelper.writableDatabase.apply {

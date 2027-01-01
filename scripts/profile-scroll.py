@@ -30,13 +30,16 @@ def metrics(text):
     return result
 
 
-def selected_state(root, node):
-    parents = {child: parent for parent in root.iter() for child in parent}
-    while node is not None:
-        if node.get("selected") == "true" or node.get("checked") == "true":
-            return True
-        node = parents.get(node)
-    return False
+def labelled(root, label):
+    return next((node for node in root.iter("node") if node.get("content-desc") == label), None)
+
+
+def largest_scrollable(root):
+    """The link grid, not the horizontal row of pinned links."""
+    def area(node):
+        left, top, right, bottom = bounds(node.get("bounds"))
+        return (right - left) * (bottom - top)
+    return max((node for node in root.iter("node") if node.get("scrollable") == "true"), key=area)
 
 
 def main():
@@ -52,9 +55,11 @@ def main():
         assert bounds("[12,24][600,900]") == [12, 24, 600, 900]
         parsed = metrics("Total frames rendered: 100\nJanky frames: 25\n50th percentile: 20ms\n95th percentile: 40ms\n99th percentile: 60ms\nNumber Frame deadline missed: 26")
         assert parsed == dict(p50_ms=20, p95_ms=40, p99_ms=60, frames=100, janky_frames=25, deadline_misses=26)
-        root = ET.fromstring('<node checked="true"><node content-desc="Grid mode"/></node>')
-        assert selected_state(root, root[0])
-        assert not selected_state(ET.fromstring('<node/>'), ET.fromstring('<node/>'))
+        root = ET.fromstring('<h><node content-desc="Grid mode" scrollable="true" bounds="[0,0][9,1]"/>'
+                             '<node scrollable="true" bounds="[0,0][9,9]"/></h>')
+        assert labelled(root, "Grid mode") is root[0]
+        assert labelled(root, "List mode") is None
+        assert largest_scrollable(root) is root[1]
         print("Self-check passed")
         return
     if not args.adb or not args.serial or not args.output:
@@ -73,29 +78,19 @@ def main():
         xml = raw[raw.index("<?xml"):raw.index("</hierarchy>") + len("</hierarchy>")]
         return ET.fromstring(xml), xml
 
-    for _ in range(12):
-        root, _ = tree()
-        toggle = next((node for node in root.iter("node")
-                       if node.get("content-desc") == f"{args.mode.title()} mode"), None)
-        if toggle is not None:
-            break
-        scroll = next(node for node in root.iter("node") if node.get("scrollable") == "true")
-        left, top, right, bottom = bounds(scroll.get("bounds"))
-        adb("shell", "input", "swipe", str((left + right) // 2), str(int(top + (bottom-top)*.25)),
-            str((left + right) // 2), str(int(top + (bottom-top)*.8)), "450")
-    else:
-        raise RuntimeError("Dashboard mode controls remain absent after scrolling to top")
-    x1, y1, x2, y2 = bounds(toggle.get("bounds"))
-    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+    # The one toggle is labelled with the mode it switches to, so the wanted mode's label is gone once it is active.
+    wanted, other = ("Grid mode", "List mode") if args.mode == "grid" else ("List mode", "Grid mode")
     root, xml = tree()
-    selected = next(node for node in root.iter("node")
-                    if node.get("content-desc") == f"{args.mode.title()} mode")
-    if not selected_state(root, selected):
-        raise RuntimeError("Requested dashboard mode did not become selected")
+    toggle = labelled(root, wanted)
+    if toggle is not None:
+        x1, y1, x2, y2 = bounds(toggle.get("bounds"))
+        adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+        root, xml = tree()
+    if labelled(root, wanted) is not None or labelled(root, other) is None:
+        raise RuntimeError("Requested dashboard mode is not active; open the dashboard first")
     if "QA link" not in xml:
         raise RuntimeError("Prepare the explicit 300-link profiling fixture and open its dashboard first")
-    scroll = next(node for node in root.iter("node") if node.get("scrollable") == "true")
-    x1, y1, x2, y2 = bounds(scroll.get("bounds"))
+    x1, y1, x2, y2 = bounds(largest_scrollable(root).get("bounds"))
     x, low, high = (x1 + x2) // 2, int(y1 + (y2 - y1) * .8), int(y1 + (y2 - y1) * .25)
 
     def swipe(up):

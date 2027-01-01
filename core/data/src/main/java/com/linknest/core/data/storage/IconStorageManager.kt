@@ -1,13 +1,17 @@
 package com.linknest.core.data.storage
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import com.linknest.core.common.coroutine.IoDispatcher
+import com.linknest.core.data.backup.assetChecksum
 import com.linknest.core.data.model.PersistedIconCache
-import com.linknest.core.network.UrlSecurityPolicy
+import com.linknest.core.model.IconSource
+import com.linknest.core.network.PublicWebClient
+import com.linknest.core.network.model.MetadataResult
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
-import java.security.MessageDigest
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
@@ -15,6 +19,23 @@ class IconStorageManager @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    /** Caches the site's own icon, or its preview image when that icon cannot be used. */
+    suspend fun resolveIcon(
+        metadata: MetadataResult,
+        fetchedAt: Long,
+    ): Pair<IconSource, PersistedIconCache?> {
+        cacheIcon(metadata.faviconUrl, fetchedAt)?.let { icon ->
+            val source = when (metadata.chosenIconSource) {
+                IconSource.APPLE_TOUCH_ICON, IconSource.REL_ICON -> metadata.chosenIconSource
+                // Older bookmarks can carry OG_IMAGE or GENERATED next to a favicon address.
+                else -> IconSource.FAVICON_FALLBACK
+            }
+            return source to icon
+        }
+        cacheIcon(metadata.ogImageUrl, fetchedAt)?.let { return IconSource.OG_IMAGE to it }
+        return IconSource.GENERATED to null
+    }
+
     suspend fun cacheIcon(
         sourceUrl: String?,
         fetchedAt: Long,
@@ -22,54 +43,29 @@ class IconStorageManager @Inject constructor(
         if (sourceUrl.isNullOrBlank()) return@withContext null
         var pendingFile: File? = null
         try {
-            val response = com.linknest.core.network.PublicWebClient.fetch(sourceUrl, MAX_ICON_BYTES.toInt())
+            val response = PublicWebClient.fetch(sourceUrl, MAX_ICON_BYTES, timeoutMillis = TIMEOUT_MILLIS)
             if (response.code !in 200..299) return@withContext null
-            val mimeType = response.contentType?.substringBefore(';')?.trim()
-            if (mimeType?.startsWith("image/") != true) return@withContext null
-            val extension = UrlSecurityPolicy.safeFileExtension(mimeType)
+            // Trust the bytes, not the Content-Type header: an SVG or an HTML error page is no icon.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(response.bytes, 0, response.bytes.size, bounds)
+            if (bounds.outWidth <= 0) return@withContext null
+            val hash = response.bytes.assetChecksum()
             val iconDir = LinkNestStorage.iconCacheDirectory(appContext).apply { mkdirs() }
+            val iconFile = File(iconDir, hash)
             val tempFile = File.createTempFile("icon-", ".tmp", iconDir).also { pendingFile = it }
-            val digest = MessageDigest.getInstance("SHA-256")
-            val totalBytes = response.bytes.inputStream().use { input ->
-                tempFile.outputStream().buffered().use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var written = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        written += read
-                        if (written > MAX_ICON_BYTES) {
-                            throw IllegalStateException("Icon payload exceeded allowed size.")
-                        }
-                        digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
-                    }
-                    written
-                }
-            }
-            if (totalBytes <= 0L) {
-                tempFile.delete()
-                return@withContext null
-            }
-            val hash = digest.digest().joinToString(separator = "") { byte -> "%02x".format(byte) }
-            val iconFile = File(iconDir, "$hash.$extension")
-            if (!iconFile.exists()) {
-                if (!tempFile.renameTo(iconFile)) {
-                    tempFile.copyTo(iconFile, overwrite = true)
-                }
-            }
-            if (tempFile.exists()) {
-                tempFile.delete()
-            }
+            tempFile.writeBytes(response.bytes)
+            // Replace even an identical file: the new modification time keeps cleanup away from it
+            // until the bookmark that uses it is saved.
+            if (!tempFile.renameTo(iconFile)) tempFile.copyTo(iconFile, overwrite = true)
             PersistedIconCache(
                 sourceUrl = sourceUrl,
                 localUri = iconFile.toURI().toString(),
                 contentHash = hash,
-                mimeType = mimeType,
+                mimeType = bounds.outMimeType,
                 fetchedAt = fetchedAt,
                 updatedAt = fetchedAt,
             )
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             null
@@ -78,20 +74,8 @@ class IconStorageManager @Inject constructor(
         }
     }
 
-    suspend fun clearStaleIcons(
-        maxAgeMillis: Long,
-        currentTimeMillis: Long,
-    ): Int = withContext(ioDispatcher) {
-        val iconDir = LinkNestStorage.iconCacheDirectory(appContext)
-        if (!iconDir.exists()) return@withContext 0
-        iconDir.listFiles()
-            .orEmpty()
-            .filter { file -> file.isFile && currentTimeMillis - file.lastModified() > maxAgeMillis }
-            .count { file -> file.delete() }
-    }
-
     private companion object {
-        const val MAX_ICON_BYTES = 512L * 1024L
-
+        const val MAX_ICON_BYTES = 512 * 1024
+        const val TIMEOUT_MILLIS = 5_000L
     }
 }

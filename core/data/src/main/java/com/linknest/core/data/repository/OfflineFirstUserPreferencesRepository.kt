@@ -16,10 +16,6 @@ class OfflineFirstUserPreferencesRepository @Inject constructor(
         preferencesDataSource.setLayoutMode(layoutMode)
     }
 
-    override suspend fun setTileSizeDp(tileSizeDp: Int) {
-        preferencesDataSource.setTileSizeDp(tileSizeDp)
-    }
-
     override suspend fun setTileDensityMode(tileDensityMode: TileDensityMode) {
         preferencesDataSource.setTileDensityMode(tileDensityMode)
     }

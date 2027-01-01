@@ -13,14 +13,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.rememberNavController
+import com.linknest.app.R
+import com.linknest.core.network.DEVICE_SCHEMES
 import com.linknest.feature.addedit.addEditScreen
 import com.linknest.feature.addedit.navigateToAddEdit
-import com.linknest.feature.dashboard.DASHBOARD_ROUTE
+import com.linknest.feature.dashboard.DASHBOARD_ROUTE_PATTERN
 import com.linknest.feature.dashboard.dashboardScreen
+import com.linknest.feature.search.SearchSmartCollection
 import com.linknest.feature.search.navigateToSearch
 import com.linknest.feature.search.searchScreen
+import com.linknest.feature.settings.LibraryIssue
 import com.linknest.feature.settings.navigateToHealthReport
-import com.linknest.feature.settings.navigateToIntegrityCenter
 import com.linknest.feature.settings.navigateToSettings
 import com.linknest.feature.settings.settingsScreen
 
@@ -38,9 +41,14 @@ fun LinkNestNavHost(
         onDispose { activity?.removeOnNewIntentListener(listener) }
     }
 
+    // The leaving screen stays tappable during its exit fade; a second Back must not pop the dashboard.
+    val goBack: () -> Unit = {
+        if (navController.previousBackStackEntry != null) navController.popBackStack()
+    }
+
     NavHost(
         navController = navController,
-        startDestination = DASHBOARD_ROUTE,
+        startDestination = DASHBOARD_ROUTE_PATTERN,
         modifier = modifier,
     ) {
         dashboardScreen(
@@ -51,17 +59,26 @@ fun LinkNestNavHost(
             onOpenHealthReport = { navController.navigateToHealthReport() },
             onOpenWebsite = { _, url -> openExternalWebsite(context, url) },
         )
-        addEditScreen(
-            onDone = { navController.popBackStack() },
-        )
+        addEditScreen(onDone = goBack)
         searchScreen(
-            onBack = { navController.popBackStack() },
+            onBack = goBack,
             onOpenWebsite = { _, url -> openExternalWebsite(context, url) },
+            onEditWebsite = { websiteId -> navController.navigateToAddEdit(websiteId = websiteId) },
         )
         settingsScreen(
-            onBack = { navController.popBackStack() },
-            onOpenIntegrityCenter = { navController.navigateToIntegrityCenter() },
+            onBack = goBack,
             onOpenHealthReport = { navController.navigateToHealthReport() },
+            onOpenIssue = { issue ->
+                navController.navigateToSearch(
+                    when (issue) {
+                        LibraryIssue.BROKEN -> SearchSmartCollection.BROKEN
+                        LibraryIssue.NEEDS_ATTENTION -> SearchSmartCollection.NEEDS_ATTENTION
+                        LibraryIssue.DUPLICATES -> SearchSmartCollection.DUPLICATES
+                        LibraryIssue.UNSORTED -> SearchSmartCollection.UNSORTED
+                    },
+                )
+            },
+            onEditWebsite = { websiteId -> navController.navigateToAddEdit(websiteId = websiteId) },
         )
     }
 }
@@ -70,8 +87,9 @@ private fun openExternalWebsite(context: Context, url: String) {
     val parsed = runCatching { url.toUri() }.getOrNull()
     val scheme = parsed?.scheme?.lowercase()
     val host = parsed?.host
-    if ((scheme != "http" && scheme != "https") || host.isNullOrBlank()) {
-        Toast.makeText(context, "This link cannot be opened", Toast.LENGTH_SHORT).show()
+    val isWeb = scheme == "http" || scheme == "https"
+    if ((!isWeb && scheme !in DEVICE_SCHEMES) || host.isNullOrBlank()) {
+        Toast.makeText(context, R.string.link_cannot_open, Toast.LENGTH_SHORT).show()
         return
     }
 
@@ -82,6 +100,11 @@ private fun openExternalWebsite(context: Context, url: String) {
             },
         )
     } catch (_: ActivityNotFoundException) {
-        Toast.makeText(context, "No app can open this link", Toast.LENGTH_SHORT).show()
+        val message = if (isWeb) {
+            context.getString(R.string.link_no_browser)
+        } else {
+            context.getString(R.string.link_no_app, scheme.orEmpty().uppercase())
+        }
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
 }

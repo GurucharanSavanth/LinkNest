@@ -1,5 +1,3 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.hilt)
@@ -23,16 +21,9 @@ android {
 
 }
 
-kotlin {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_17)
-    }
-}
-
 dependencies {
     implementation(project(":core:common"))
     implementation(project(":core:model"))
-    implementation(libs.androidx.core.ktx)
     implementation(libs.jsoup)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)

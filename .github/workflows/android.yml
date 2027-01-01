@@ -16,6 +16,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Commits credit only people
+        run: |
+          if git log --format='%h %ae %ce%n%B' | grep -iE 'noreply@anthropic\.com|generated with .?claude'; then
+            echo "::error::A commit credits Claude. See docs/maintenance.md."
+            exit 1
+          fi
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: jetbrains
@@ -24,4 +31,11 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-37.1'
       - name: Build, test, and lint
-        run: bash ./gradlew :app:assembleDebug test lintDebug --console=plain
+        run: bash ./gradlew :app:assembleDebug :app:assembleRelease assembleDebugAndroidTest test lintDebug --console=plain
+      - name: Room schema is committed
+        run: |
+          if [ -n "$(git status --porcelain core/database/schemas)" ]; then
+            git status --short core/database/schemas
+            echo "::error::Commit the Room schema files. See docs/maintenance.md."
+            exit 1
+          fi

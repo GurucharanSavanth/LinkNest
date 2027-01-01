@@ -63,3 +63,15 @@ Rationale: Its numbers repeated other screens and led nowhere. Each count now op
 Decision: Saving, editing, and metadata refresh never write `health_status`. A probe writes only to a row it claimed.
 
 Rationale: Guessed statuses replaced real ones, and late results were stamped on edited or restored links.
+
+## 2027-01-01: Routine maintenance is automated
+
+Decision: CI also builds the shrunk release app and the device-test APKs, and rejects a missing Room schema file or a commit that credits Claude. Dependabot proposes updates monthly. Device tests, signing and publishing stay manual.
+
+Rationale: These mistakes are easy to miss by hand and expensive later. Signing needs the release key, which must not leave its owner.
+
+## 2027-01-01: History rewritten from 20 July 2026
+
+Decision: Remove 13 Claude co-author lines from the commit messages. `main`, `V21` and `v22` were moved to the new commits. Files, authors and dates are unchanged.
+
+Consequence: Commit IDs from 20 July 2026 onward changed. Clones made before this date must be cloned again.

@@ -1,5 +1,7 @@
 # Validation Report
 
+Historical report from May 2026. Current checks are in [maintenance and upgrades](../maintenance.md).
+
 Date: 2026-05-07
 
 ## 2026-05-07 Commands Run

@@ -2,8 +2,8 @@
 
 Current implementation scope: dashboard selection and query, category sheet drafts,
 search filter-name draft, and serialized backup operations. This matrix defines
-restoration behavior. Test existence is not evidence of execution; current run
-results belong in `docs/audit/remaining-work-status.md` and its validation report.
+restoration behavior. Test existence is not evidence of execution. The dated runs
+named here are from November 2026 and are recorded in `docs/audit`.
 
 ## State and transition expectations
 

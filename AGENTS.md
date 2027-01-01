@@ -38,4 +38,6 @@ Keep changes small and module-scoped. Do not add dependencies without rationale.
 
 ## Safety And Done
 
+Steps for database, backup, protocol, screen and dependency changes are in [docs/maintenance.md](docs/maintenance.md). Commits and pull requests carry only the author's own name: no Claude co-author and no "Generated with Claude Code" line. CI rejects them. Device tests uninstall LinkNest and its library, so run them only on a disposable emulator named with `ANDROID_SERIAL`.
+
 Do not reintroduce launch gates that block dashboard startup. Do not broaden backup/restore behavior without round-trip tests and rollback validation. Done means relevant build/tests/lint passed, docs are updated, and final report lists changed behavior, failures, risks, and follow-ups.

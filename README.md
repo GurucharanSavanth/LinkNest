@@ -1,6 +1,6 @@
 # LinkNest
 
-Current behaviour: [current state](docs/architecture/current-state.md), [decisions](docs/architecture/decisions.md), [backup format and recovery](docs/backup-format.md). Quality reports up to V22: [audit index](docs/audit/README.md).
+Current behaviour: [current state](docs/architecture/current-state.md), [decisions](docs/architecture/decisions.md), [backup format and recovery](docs/backup-format.md). Maintaining and extending the app: [maintenance and upgrades](docs/maintenance.md). Quality reports up to V22: [audit index](docs/audit/README.md).
 
 LinkNest is an Android app for collecting, organizing, searching, and maintaining a personal library of websites.
 
@@ -85,12 +85,12 @@ From the project root:
 .\gradlew.bat :app:assembleDebug
 ```
 
-GitHub Actions runs the debug build, JVM tests, and debug lint on pull requests and pushes to `main`. It does not run device tests or sign releases.
+GitHub Actions builds the debug and shrunk release apps and runs JVM tests and debug lint on pull requests and pushes to `main`. Dependabot proposes dependency updates every month. Device tests, signing and publishing stay manual.
 
 ## Release
 
 1. Raise `versionCode` and `versionName` in `app/build.gradle.kts`. V1 to V22 all shipped as `versionCode` 1.
-2. Run `.\gradlew.bat test lintDebug :app:assembleRelease`, and `.\gradlew.bat connectedDebugAndroidTest` on a disposable emulator. It uninstalls the app, and some tests skip themselves unless the library is empty.
+2. Run `.\gradlew.bat test lintDebug :app:assembleRelease`, and the [device tests](docs/maintenance.md#device-tests) on a disposable emulator. They uninstall the app and its library from every connected device.
 3. Sign `app/build/outputs/apk/release/app-release-unsigned.apk` with the release key, which is never stored in this repository: `apksigner sign --ks <keystore> --out LinkNest.apk app-release-unsigned.apk`.
 4. Check the certificate with `apksigner verify --print-certs LinkNest.apk`. It must be the one that signed the previous release, or nobody can update.
 5. Install it over the previous release with `adb install -r` and open the library.
@@ -117,7 +117,7 @@ Rollback: publish a fixed build with a higher `versionCode`. An older APK cannot
 
 ## Engineering Notes
 
-See `AGENTS.md` for repository conventions and `docs/architecture/current-state.md` for current module, screen, and data flow. Audit and validation artifacts live under `docs/audit` and `docs/testing`.
+See `AGENTS.md` for repository conventions, `docs/maintenance.md` for routine work and step-by-step upgrades, and `docs/architecture/current-state.md` for current module, screen, and data flow. `docs/audit` and `docs/testing` hold historical reports.
 
 ## Troubleshooting
 

@@ -1,4 +1,4 @@
-> Repository rules: follow [AGENTS.md](AGENTS.md). This reference is descriptive; dated audit status may be superseded by repair evidence.
+> Repository rules: follow [AGENTS.md](AGENTS.md). How to change and upgrade the app: [docs/maintenance.md](docs/maintenance.md). This reference is descriptive; dated audit status may be superseded by repair evidence.
 
 # LinkNest — Project Reference
 

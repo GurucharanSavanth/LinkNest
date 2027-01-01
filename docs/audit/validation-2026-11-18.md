@@ -1,6 +1,6 @@
 # Remaining-work validation through November 21, 2026
 
-This is a bounded repair and verification pass from `1c0768c`, not a production
+This is a bounded repair and verification pass from `4214219`, not a production
 readiness certificate. [The issue ledger](remaining-work-status.md) is the current
 R01–R10 status; [the review map](remaining-regression-scope.md) records inspected
 boundaries and unexecuted cases. The original 20 findings have implemented fixes.
@@ -65,7 +65,7 @@ The November 18 repairs and resource fixes passed. The November 21 follow-up
 passed JVM, debug/release lint, debug app/data test APKs, optimized QA, release APK
 and AAB (`integration-2026-11-21.log`). The revised search test compiled in
 `search-semantics-build.log`. Packaging and lint passed again from committed
-application sources (`packaging-2026-11-21.log`, source `e85d480`).
+application sources (`packaging-2026-11-21.log`, source `5f70283`).
 
 | Check | Discovered | Executed / passed | Skipped | Failed | Evidence |
 |---|---:|---:|---:|---:|---|

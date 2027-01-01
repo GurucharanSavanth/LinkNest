@@ -1,6 +1,6 @@
 # Validation evidence — 2026-11-14
 
-Baseline: `0f9ad3a1017a6a261a44af61f4fe54465938a566`. Only audit documentation was added. The ignored Linux SDK path in local.properties was temporarily replaced for Windows commands and restored afterward. Existing tracked source was not changed.
+Baseline: `4904afe58f9dcbb51a715bb5c8206b8a8829cca8`. Only audit documentation was added. The ignored Linux SDK path in local.properties was temporarily replaced for Windows commands and restored afterward. Existing tracked source was not changed.
 
 ## Host checks
 
